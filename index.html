@@ -57,12 +57,13 @@ input{font:inherit;flex:1;min-height:44px;padding:8px 12px;border:2px solid #b89
 summary{min-height:44px;padding:10px 0;font-weight:650;cursor:pointer}
 pre{overflow:auto;max-height:240px;background:#f6efec;padding:12px;border-radius:8px;font-size:13px}
 #msg:not(:empty){background:#fff3c9;padding:12px;border-radius:8px;margin:0 0 16px}
+.res{font-size:20px;font-weight:650;margin:8px 0}
 .fine{font-size:14px;color:#6a5650}
 </style>
 </head>
 <body>
 <header><div>
-  <div class="name"><strong>Pouls jogging</strong><strong class="ver">Version 2.2</strong></div>
+  <div class="name"><strong>Pouls jogging</strong><strong class="ver">Version 2.3</strong></div>
   <div class="top"><span id="state" role="status">Montre non connectée</span><span id="bat"></span></div>
   <p id="bpm">--</p>
   <p id="age">battements par minute</p>
@@ -78,8 +79,19 @@ pre{overflow:auto;max-height:240px;background:#f6efec;padding:12px;border-radius
 </div></header>
 <main>
   <p id="msg" role="alert"></p>
-  <button id="clock" hidden>Régler l'heure de la montre</button>
-  <p id="clockMsg" role="status"></p>
+  <section id="ctl" hidden>
+    <h2>Piloter la montre</h2>
+    <div class="marks">
+      <button id="hr">Lancer le pouls</button>
+      <button id="bp">Mesurer la tension</button>
+      <button id="steps">Lire les pas</button>
+      <button id="clock">Régler l'heure</button>
+    </div>
+    <p id="ctlMsg" role="status"></p>
+    <p id="bpOut" class="res" hidden></p>
+    <p id="stepOut" class="res" hidden></p>
+    <p class="fine">Tension estimée par un capteur optique, sans brassard : ne t'en sers pas pour ta santé ou un traitement.</p>
+  </section>
   <h2>Séance en cours</h2>
   <p class="fine" id="range"></p>
   <svg id="chart" aria-label="Pouls pendant la séance"></svg>
@@ -134,8 +146,8 @@ function stats(d) {
   return { avg: Math.round(sum / d.length), lo, hi };
 }
 
-// ---- Montre : écoute seule, sauf le bouton « Régler l'heure » ----
-function decode(b) { return b.length >= 8 && b[0] === 0x99 && b[1] === 0x06 && b[7] >= 30 && b[7] <= 220 ? b[7] : null; }
+// ---- Montre : écoute seule, sauf les boutons de « Piloter la montre » ----
+function decode(b) { return b.length >= 8 && b[0] === 0x99 && b[1] === 0x06 && b[2] === 0x80 && b[7] >= 30 && b[7] <= 220 ? b[7] : null; }
 function write(at, text) {
   log.push(new Date(at).toLocaleTimeString('fr-FR') + ' ' + text);
   if (log.length > 1000) log.shift();
@@ -145,6 +157,7 @@ function showLog() { if ($('explore').open) $('log').textContent = log.slice().r
 function receive(channel, b, at) {
   write(at, channel + ' ' + [...b].map(x => x.toString(16).padStart(2, '0')).join(' '));
   if (waiting && channel === 'fff1' && waiting.codes.includes(b[0])) waiting.done(b);
+  if (channel === 'fff1') follow(b, at);
   const v = channel === 'fff1' ? decode(b) : null;
   if (v === null) return;
   last = [at, v];
@@ -192,7 +205,7 @@ async function retry() {
   retrying = false;
 }
 
-// ---- Heure de la montre (commandes lues dans l'appli d'origine, CC Band 2.9.9) ----
+// ---- Commandes de la montre (lues dans l'appli d'origine, CC Band 2.9.9) ----
 // 89 lit l'heure sans rien changer, réponse 29. C2 la règle, réponse 22 (réussi) ou 02 (refusé).
 // L'appli d'origine envoie aussi 88, qui efface les données de la montre : jamais utilisé ici.
 function ask(bytes, codes) {
@@ -215,10 +228,69 @@ function clockBytes(d) {
   return [0xc2, 7, ...v, v.reduce((a, x) => a ^ x, 0)];
 }
 const full = d => d.toLocaleString('fr-FR', { dateStyle: 'full', timeStyle: 'short' });
-$('clock').onclick = async () => {
-  const tell = m => { $('clockMsg').textContent = m; };
-  $('clock').disabled = true; tell("Lecture de l'heure de la montre…");
-  try {
+// Mesures : 93 lance ou arrête le pouls (80) ou la tension (40), réponse 33 (réussi) ou 13 (refusé).
+const HR = 0x80, BP = 0x40;
+let active = null, stopped = 0, sending = false, bpTimer = null;
+const tell = m => { $('ctlMsg').textContent = m; };
+function setActive(k) {
+  if (k === null) stopped = Date.now();
+  if (k !== BP) { clearTimeout(bpTimer); bpTimer = null; }
+  active = k; showCtl();
+}
+function showCtl() {
+  $('ctl').hidden = phase !== 'on' || !tx;
+  $('hr').textContent = active === HR ? 'Arrêter le pouls' : 'Lancer le pouls';
+  $('bp').textContent = active === BP ? 'Arrêter la tension' : 'Mesurer la tension';
+  // Pendant une séance, rien ne doit couper le pouls.
+  $('hr').disabled = sending || !!(run && active === HR);
+  $('bp').disabled = sending || !!(run && active !== BP);
+  $('steps').disabled = $('clock').disabled = sending;
+}
+// Suit ce que la montre annonce, que la mesure soit lancée du téléphone ou du poignet.
+function follow(b, at) {
+  if (b[0] === 0x93 && b.length >= 8 && (b[2] === HR || b[2] === BP)) {
+    if (b[6] || b[7]) setActive(b[2]); else if (active === b[2] || active === null) setActive(null);
+  }
+  if (b[0] !== 0x99 || b[1] !== 6 || b.length < 8) return;
+  if ((b[2] === HR || b[2] === BP) && active !== b[2] && !sending && at - stopped > 3000) setActive(b[2]);
+  if (b[2] === BP && b[6] >= 60 && b[6] <= 250 && b[7] >= 30 && b[7] < b[6]) {
+    $('bpOut').hidden = false;
+    $('bpOut').textContent = 'Tension : ' + b[6] + ' / ' + b[7] + ' mmHg, à ' + new Date(at).toLocaleTimeString('fr-FR', { timeStyle: 'short' });
+  }
+}
+function measureBytes(kind, on) {
+  const v = new Array(17).fill(0); v[0] = kind; v[4] = v[5] = on ? 1 : 0;
+  return [0x93, 0x11, ...v, v.reduce((a, x) => a ^ x, 0)];
+}
+// Une seule commande à la fois.
+async function command(text, job) {
+  if (sending) return;
+  sending = true; showCtl(); tell(text);
+  try { await job(); } catch (e) { tell('Commande interrompue : ' + e.message); }
+  finally { sending = false; showCtl(); }
+}
+const measure = (kind, on) => command(on ? 'Lancement de la mesure…' : 'Arrêt de la mesure…', async () => {
+  if (on && active && active !== kind) await ask(measureBytes(active, false), [0x33, 0x13]);
+  const r = await ask(measureBytes(kind, on), [0x33, 0x13]);
+  if (!r) { tell("La montre n'a pas confirmé la commande. Regarde son écran."); return; }
+  if (r[0] === 0x13) { tell('La montre a refusé la commande.'); return; }
+  setActive(on ? kind : null);
+  tell(!on ? 'Mesure arrêtée.' : kind === BP ? 'Mesure de la tension lancée : reste immobile, bras au repos.' : 'Pouls lancé : la valeur arrive en quelques secondes.');
+  if (on && kind === BP) { clearTimeout(bpTimer); bpTimer = setTimeout(endBp, 90000); }
+});
+// Tension : arrêt automatique après 90 s, pour ménager la batterie.
+function endBp() { if (active !== BP) return; if (sending) { bpTimer = setTimeout(endBp, 2000); return; } measure(BP, false); }
+$('hr').onclick = () => measure(HR, active !== HR);
+$('bp').onclick = () => measure(BP, active !== BP);
+// C6 demande les totaux du jour, réponse 26 : pas, calories, distance sur 3 octets chacun.
+$('steps').onclick = () => command('Lecture des pas…', async () => {
+  const b = await ask([0xc6, 1, 8, 8], [0x26, 0x06]);
+  if (!b || b[0] !== 0x26 || b.length < 11) { tell("La montre n'a pas donné ses pas dans le format attendu."); return; }
+  const n = i => (b[i] << 16) + (b[i + 1] << 8) + b[i + 2];
+  tell(''); $('stepOut').hidden = false;
+  $('stepOut').textContent = n(2).toLocaleString('fr-FR') + ' pas (distance : ' + n(8) + ', calories : ' + n(5) + ', unités à vérifier)';
+});
+$('clock').onclick = () => command("Lecture de l'heure de la montre…", async () => {
     const before = await readClock();
     if (!before) { tell("La montre n'a pas donné son heure dans le format attendu. Rien n'a été modifié."); return; }
     const r = await ask(clockBytes(new Date()), [0x22, 0x02]);
@@ -226,9 +298,7 @@ $('clock').onclick = async () => {
     const after = await readClock();
     if (after && Math.abs(after - Date.now()) < 60000) tell('Montre réglée : ' + full(after) + '. Avant : ' + full(before) + '.');
     else tell("Commande envoyée, mais réglage non confirmé. Regarde l'heure et la date sur la montre.");
-  } catch (e) { tell('Réglage interrompu : ' + e.message); }
-  finally { $('clock').disabled = false; }
-};
+});
 
 // ---- Zones d'effort et alerte ----
 const ZONES = [[0, 'Échauffement'], [.6, 'Endurance facile'], [.7, 'Endurance active'], [.8, 'Effort soutenu'], [.9, 'Effort maximal']];
@@ -296,7 +366,7 @@ function setPhase(p) {
   phase = p;
   $('state').textContent = { off: 'Montre non connectée', busy: 'Connexion…', on: 'Montre connectée', lost: 'Connexion perdue, nouvel essai…' }[p];
   $('main').disabled = p === 'busy';
-  $('clock').hidden = p !== 'on' || !tx;
+  if (p !== 'on') setActive(null); else showCtl();
   $('mainText').textContent = p === 'busy' ? 'Connexion…' : p === 'off' ? (run ? 'Reconnecter la montre' : 'Connecter la montre') : run ? 'Maintenir pour terminer' : 'Démarrer la séance';
   $('end').hidden = !(run && p === 'off');
 }
