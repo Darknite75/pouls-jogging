@@ -80,7 +80,7 @@ legend+*{clear:both}
 </head>
 <body>
 <header><div>
-  <div class="name"><strong>Pouls jogging</strong><strong class="ver">Version 2.7</strong></div>
+  <div class="name"><strong>Pouls jogging</strong><strong class="ver">Version 2.8</strong></div>
   <div class="top"><span id="state" role="status">Montre non connectée</span><span id="bat"></span></div>
   <p id="batMsg" role="alert"></p>
   <p id="bpm">--</p>
@@ -144,6 +144,7 @@ legend+*{clear:both}
   <div class="marks"><button id="alarm" disabled>Régler le réveil</button><button id="alarmTry" disabled>Essayer dans 5 minutes</button></div>
   <p id="alarmMsg" role="status"></p>
   <p id="alarmNow" class="res"></p>
+  <p class="fine">L'essai utilise la répétition du réveil 1. Essaie-la en journée : on ne sait pas encore combien de fois la montre répète. Pour l'arrêter, choisis « Non » et touche « Régler le réveil ».</p>
   <p class="fine">Garde aussi le réveil du téléphone les premières nuits. Ce réglage désactive le rappel « bouge un peu » de la montre, s'il était actif.</p>
   <details><summary>Réglages</summary>
     <div class="set">
@@ -525,11 +526,12 @@ showNights();
 const AKEY = 'pouls-jogging-reveil', DAYS = ['lun', 'mar', 'mer', 'jeu', 'ven', 'sam', 'dim'];
 let wake = { list: [{ on: true, at: '07:00', days: [1, 1, 1, 1, 1, 0, 0] }, { on: false, at: '09:00', days: [0, 0, 0, 0, 0, 1, 1] }], sex: '', height: '', weight: '', stride: 60, goal: 10000, sent: null, trial: null };
 try { Object.assign(wake, JSON.parse(localStorage.getItem(AKEY))); } catch (e) {}
+for (const a of [...wake.list, ...(wake.sent || [])]) a.rep = a.rep || 0; // réglages d'avant la 2.8
 const keepWake = () => { try { localStorage.setItem(AKEY, JSON.stringify(wake)); } catch (e) { say("Enregistrement impossible : l'espace du navigateur est plein ou bloqué."); } };
 const bits = days => days.reduce((a, d, i) => a | (d ? 2 << i : 0), 0); // lundi = 2, dimanche = 128
 function wakeBytes(alarms) {
   const b = new Array(50).fill(0); b[0] = 0x83; b[1] = 47;
-  alarms.forEach((a, i) => { const p = 2 + 5 * i, [h, m] = a.at.split(':').map(Number); b[p] = a.on ? 1 : 0; b[p + 1] = h; b[p + 2] = m; b[p + 4] = bits(a.days); });
+  alarms.forEach((a, i) => { const p = 2 + 5 * i, [h, m] = a.at.split(':').map(Number); b[p] = a.on ? 1 : 0; b[p + 1] = h; b[p + 2] = m; b[p + 3] = a.rep; b[p + 4] = bits(a.days); });
   b[23] = 9; b[24] = 18; b[25] = 30; b[26] = 62; // rappel « bouge un peu » coupé (octet 22), valeurs de l'appli d'origine
   b[35] = +wake.sex; b[36] = +wake.height; b[37] = +wake.weight; b[38] = b[39] = +wake.stride;
   b[40] = 23; b[42] = 7; // valeurs fixes de l'appli d'origine, sans doute la plage de sommeil
@@ -537,7 +539,7 @@ function wakeBytes(alarms) {
   b[49] = b.slice(2, 49).reduce((a, x) => a ^ x, 0);
   return b;
 }
-const wakeText = l => { const on = l.filter(a => a.on); return on.length ? on.map(a => a.at.replace(':', ' h ') + ' (' + (a.days.every(Boolean) ? 'tous les jours' : DAYS.filter((d, i) => a.days[i]).join(', ')) + ')').join(' et ') : 'aucun réveil'; };
+const wakeText = l => { const on = l.filter(a => a.on); return on.length ? on.map(a => a.at.replace(':', ' h ') + ' (' + (a.days.every(Boolean) ? 'tous les jours' : DAYS.filter((d, i) => a.days[i]).join(', ')) + (a.rep ? ', répété toutes les ' + a.rep + ' min' : '') + ')').join(' et ') : 'aucun réveil'; };
 function showWake() {
   $('alarmNow').textContent = wake.trial ? 'Essai en place à ' + wake.trial + '. Touche ensuite « Régler le réveil » pour remettre tes réveils.'
     : !wake.sent ? '' : JSON.stringify(wake.sent) === JSON.stringify(wake.list) ? 'Sur la montre : ' + wakeText(wake.sent) : 'Changement pas encore envoyé. Sur la montre : ' + wakeText(wake.sent);
@@ -563,7 +565,7 @@ function sendWake(trial) {
       // L'essai prend la place du 2e réveil, seulement pour aujourd'hui.
       const d = new Date(Date.now() + 5 * 60000), at = pad(d.getHours()) + ':' + pad(d.getMinutes());
       const list = JSON.parse(JSON.stringify(wake.list)).map(a => a.at ? a : { ...a, at: '07:00' });
-      if (trial) list[1] = { on: true, at, days: DAYS.map((x, i) => i === (d.getDay() + 6) % 7 ? 1 : 0) };
+      if (trial) list[1] = { on: true, at, days: DAYS.map((x, i) => i === (d.getDay() + 6) % 7 ? 1 : 0), rep: list[0].rep };
       const b = wakeBytes(list);
       let r = null;
       for (let i = 0; i < 50; i += 20) {
@@ -578,7 +580,7 @@ function sendWake(trial) {
       if (r[0] === 0x03) { out('La montre a refusé le réglage.'); return; }
       wake.trial = trial ? at.replace(':', ' h ') : null; if (!trial) wake.sent = list;
       keepWake(); showWake();
-      out(trial ? 'Essai envoyé : la montre doit vibrer à ' + wake.trial + '.' : 'Réglage confirmé par la montre.');
+      out(trial ? 'Essai envoyé : la montre doit vibrer à ' + wake.trial + (list[1].rep ? ', puis peut-être toutes les ' + list[1].rep + ' min' : '') + '.' : 'Réglage confirmé par la montre.');
     } catch (e) { out('Envoi interrompu : ' + e.message + ". Recommence avant de compter sur ce réveil."); }
   });
 }
@@ -586,10 +588,11 @@ $('alarm').onclick = () => sendWake(false);
 $('alarmTry').onclick = () => sendWake(true);
 wake.list.forEach((a, i) => {
   const box = document.createElement('fieldset');
-  box.innerHTML = '<legend>Réveil ' + (i + 1) + '</legend><label class="check"><input type="checkbox"> Activé</label><label for="at' + i + '">Heure</label><input type="time" id="at' + i + '" style="width:100%"><div class="days">' + DAYS.map(d => '<label class="check"><input type="checkbox">' + d + '</label>').join('') + '</div>';
+  box.innerHTML = '<legend>Réveil ' + (i + 1) + '</legend><label class="check"><input type="checkbox"> Activé</label><label for="at' + i + '">Heure</label><input type="time" id="at' + i + '" style="width:100%"><div class="days">' + DAYS.map(d => '<label class="check"><input type="checkbox">' + d + '</label>').join('') + '</div><label for="rep' + i + '">Répéter</label><select id="rep' + i + '" style="width:100%">' + [0, 1, 2, 3, 5, 10].map(m => '<option value="' + m + '">' + (m === 0 ? 'Non' : m === 1 ? 'Toutes les minutes' : 'Toutes les ' + m + ' minutes') + '</option>').join('') + '</select>';
+  const rep = box.querySelector('select'); rep.value = a.rep;
   const [on, at, ...days] = box.querySelectorAll('input');
   on.checked = a.on; at.value = a.at; days.forEach((d, k) => d.checked = !!a.days[k]);
-  box.oninput = () => { a.on = on.checked; a.at = at.value; a.days = days.map(d => d.checked ? 1 : 0); keepWake(); showWake(); };
+  box.oninput = () => { a.on = on.checked; a.at = at.value; a.days = days.map(d => d.checked ? 1 : 0); a.rep = +rep.value; keepWake(); showWake(); };
   $('alarms').append(box);
 });
 for (const k of ['sex', 'height', 'weight', 'stride', 'goal']) { $('p-' + k).value = wake[k]; $('p-' + k).oninput = () => { wake[k] = $('p-' + k).value; keepWake(); }; }
