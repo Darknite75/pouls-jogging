@@ -102,7 +102,7 @@ textarea{width:100%;font:inherit;font-size:13px;margin-top:12px}
 </head>
 <body>
 <header><div>
-  <div class="name"><strong>Pouls jogging</strong><strong class="ver">Version 3.0</strong></div>
+  <div class="name"><strong>Pouls jogging</strong><strong class="ver">Version 3.1</strong></div>
   <div class="top"><span id="state" role="status">Montre non connectée</span><span id="bat"></span></div>
   <p id="batMsg" role="alert"></p>
   <p id="bpm">--</p>
@@ -373,7 +373,7 @@ function follow(b, at) {
   if ((b[2] === HR || b[2] === BP) && active !== b[2] && !sending && at - stopped > 3000) setActive(b[2]);
   if (b[2] === BP && b[6] >= 60 && b[6] <= 250 && b[7] >= 30 && b[7] < b[6]) {
     $('bpOut').hidden = false;
-    $('bpOut').textContent = 'Tension : ' + b[6] + ' / ' + b[7] + ' mmHg, à ' + new Date(at).toLocaleTimeString('fr-FR', { timeStyle: 'short' });
+    $('bpOut').textContent = 'Tension : ' + Math.round(b[6] / 10) + '/' + Math.round(b[7] / 10) + ', à ' + new Date(at).toLocaleTimeString('fr-FR', { timeStyle: 'short' }) + ' (' + b[6] + '/' + b[7] + ' mmHg)';
   }
 }
 function measureBytes(kind, on) {
@@ -862,22 +862,17 @@ function gymEnd() {
 const mean = p => p[0] ? { moy: Math.round(p[1] / p[0]), max: p[2] } : null;
 function gymPulse(v) { for (const p of [gym.p, gym.credit >= 0 ? gym.ex[gym.credit].p : [0, 0, 0]]) { p[0]++; p[1] += v; p[2] = Math.max(p[2], v); } }
 const gymResult = () => ({ type: 'seance-montre', v: 1, id: gym.id, fin: gym.fin, pouls: mean(gym.p), ex: gym.ex.map(e => ({ nom: e.nom, series: e.series.map(x => ({ kg: x.kg, reps: x.reps, fait: x.fait })), res: e.res, gene: e.gene, pouls: mean(e.p) })) });
-let ackT = null;
-function gymSend() {
-  let ok = false;
-  try { if (window.opener && gym.from) { window.opener.postMessage(gymResult(), gym.from); ok = true; } } catch (e) {}
-  const fail = "Le carnet n'a pas répondu. Touche « Copier pour le carnet », puis colle dans le carnet, sous « Coller le retour de la montre ».";
-  gymNote = ok ? 'Envoi au carnet…' : fail; gymDraw();
-  clearTimeout(ackT); if (ok) ackT = setTimeout(() => { if (gym && !gym.sent) { gymNote = fail; gymDraw(); } }, 5000);
-}
 addEventListener('message', e => {
   if (!gym || !gym.from || e.origin !== gym.from || !e.data || e.data.type !== 'seance-recue' || e.data.id !== gym.id || !gym.end) return;
-  clearTimeout(ackT); gym.sent = true; gymNote = 'Séance reçue par le carnet. Retourne dans son onglet pour la vérifier et la terminer.'; keepGym(); gymDraw();
+  gym.sent = true; gymNote = 'Séance reçue par le carnet. Retourne dans son onglet pour la vérifier et la terminer.'; keepGym(); gymDraw();
 });
+// claude.ai ouvre cette page sans lien avec le carnet : la séance passe par le presse-papiers.
 async function gymCopy() {
-  const t = JSON.stringify(gymResult());
-  try { await navigator.clipboard.writeText(t); gymNote = 'Copié. Dans le carnet, ouvre la séance et colle sous « Coller le retour de la montre ».'; gymDraw(); }
-  catch (e) { gymNote = 'Copie automatique impossible : sélectionne ce texte et copie-le.'; gymDraw(); $('gym').insertAdjacentHTML('beforeend', '<textarea readonly rows="6" aria-label="Séance à copier">' + esc(t) + '</textarea>'); $('gym').lastElementChild.select(); }
+  const r = gymResult(), t = JSON.stringify(r);
+  try { if (window.opener && gym.from) window.opener.postMessage(r, gym.from); } catch (e) {} // si le lien existe, le carnet la reçoit aussitôt
+  try { await navigator.clipboard.writeText(t); gym.sent = true; keepGym(); gymNote = 'Séance copiée. Retourne dans l\'onglet du carnet, appuie longuement dans le cadre « Retour de la montre » et choisis Coller.'; gymDraw(); }
+  catch (e) { gymNote = 'Copie automatique impossible : sélectionne le texte en bas et copie-le, puis colle-le dans le carnet, cadre « Retour de la montre ».'; gymDraw(); $('gym').insertAdjacentHTML('beforeend', '<textarea readonly rows="6" aria-label="Séance à copier">' + esc(t) + '</textarea>'); $('gym').lastElementChild.select(); }
+  $('gym').scrollIntoView();
 }
 const kgText = k => k === null ? '' : String(k).replace('.', ',') + ' kg';
 const aim = e => (e.sec ? e.cible + ' s' : (e.min === e.max ? e.max : e.min + ' à ' + e.max) + ' répétitions') + (e.cotes === 2 ? ' par côté' : '');
@@ -898,7 +893,7 @@ function gymDraw() {
   if (gym.end) {
     const p = mean(gym.p);
     h += '<h2>' + esc(gym.label) + ' : séance finie</h2><p>' + made + ' séries faites sur ' + total + (p ? '. Pouls moyen ' + p.moy + ', maximum ' + p.max : '. Aucun pouls reçu') + '.</p>'
-      + '<div class="marks"><button class="full" data-g="send">' + (gym.sent ? 'Renvoyer au carnet' : 'Envoyer au carnet') + '</button><button data-g="copy">Copier pour le carnet</button><button data-g="drop">Effacer d\'ici</button></div>';
+      + '<div class="marks"><button class="full" data-g="copy">' + (gym.sent ? 'Copier à nouveau' : 'Copier pour le carnet') + '</button><button data-g="drop">Effacer d\'ici</button></div>';
   } else if (!on) {
     h += '<h2>' + esc(gym.label) + ' : séance ' + (gym.go ? 'interrompue' : 'prête') + '</h2><p>' + (run ? 'Termine d\'abord la séance en cours.' : phase === 'on' ? L.length + ' exercices, ' + total + ' séries.' : 'Connecte d\'abord la montre, avec le bouton en haut. Sans elle, le téléphone vibrera à sa place.') + '</p>'
       + '<div class="marks">' + (run ? '' : '<button class="full" data-g="begin">' + (gym.go ? 'Reprendre' : phase === 'on' ? 'Commencer' : 'Commencer sans la montre') + '</button>') + (gym.go && !run ? '<button data-g="close">Terminer ici</button>' : '') + '<button data-g="drop">Abandonner</button></div>';
@@ -947,7 +942,6 @@ $('gym').onclick = ev => {
   if (act === 'begin') { begin(); return; }
   if (act === 'close') { gymEnd(); keepGym(); setPhase(phase); return; }
   if (act === 'stop') { stop(); return; }
-  if (act === 'send') { gymSend(); return; }
   if (act === 'copy') { gymCopy(); return; }
   if (act === 'next') { gymNext(false); return; }
   if (act === 'extra') { finishSet(i); return; }
