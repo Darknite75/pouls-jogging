@@ -61,14 +61,21 @@ summary{min-height:44px;padding:10px 0;font-weight:650;cursor:pointer}
 pre{overflow:auto;max-height:240px;background:#f6efec;padding:12px;border-radius:8px;font-size:13px}
 #msg:not(:empty){background:#fff3c9;padding:12px;border-radius:8px;margin:0 0 16px}
 .res{font-size:20px;font-weight:650;margin:8px 0}
+.days{display:flex;flex-wrap:wrap;gap:4px 14px}
+fieldset{border:0;border-top:1px solid #e3d5d0;margin:0;padding:12px 0}
+legend{float:left;width:100%;font-weight:650}
+legend+*{clear:both}
+#batMsg:empty{display:none}
+#batMsg{background:#fff;color:var(--deep);padding:8px 12px;border-radius:8px;margin:12px 0 0;font-weight:650}
 .night{height:44px;grid-column:1/-1}
 .fine{font-size:14px;color:#6a5650}
 </style>
 </head>
 <body>
 <header><div>
-  <div class="name"><strong>Pouls jogging</strong><strong class="ver">Version 2.5</strong></div>
+  <div class="name"><strong>Pouls jogging</strong><strong class="ver">Version 2.6</strong></div>
   <div class="top"><span id="state" role="status">Montre non connectée</span><span id="bat"></span></div>
+  <p id="batMsg" role="alert"></p>
   <p id="bpm">--</p>
   <p id="age">battements par minute</p>
   <p id="zone"></p>
@@ -93,6 +100,7 @@ pre{overflow:auto;max-height:240px;background:#f6efec;padding:12px;border-radius
       <button id="steps">Lire les pas</button>
       <button id="text">Envoyer un message d'essai</button>
       <button id="sport">Lire mes séances run</button>
+      <button id="buzz">Faire vibrer la montre</button>
       <button id="clock">Régler l'heure</button>
     </div>
     <p id="ctlMsg" role="status"></p>
@@ -112,12 +120,30 @@ pre{overflow:auto;max-height:240px;background:#f6efec;padding:12px;border-radius
   <p id="sleepMsg" role="status"></p>
   <ul id="nights"></ul>
   <p class="fine">Garde la montre au poignet la nuit, sans le téléphone, puis lis la nuit après le réveil. Le sommeil est déduit de tes mouvements : barre haute, très calme ; moyenne, calme ; basse, agité. Rester allongé sans bouger peut compter comme du sommeil.</p>
+  <h2>Réveil</h2>
+  <p>La montre vibre à l'heure choisie, même sans le téléphone.</p>
+  <div id="alarms"></div>
+  <details id="body"><summary>Ton profil, envoyé avec le réveil</summary>
+    <p class="fine">La montre reçoit le réveil et ces chiffres ensemble. Elle s'en sert pour les calories et la distance. Ils restent sur ton téléphone et ta montre.</p>
+    <div class="set">
+      <div><label for="p-sex">Sexe</label><select id="p-sex" style="width:100%"><option value="">À choisir</option><option value="1">Homme</option><option value="2">Femme</option></select></div>
+      <div><label for="p-height">Taille (cm)</label><input id="p-height" type="number" inputmode="numeric" min="100" max="230"></div>
+      <div><label for="p-weight">Poids (kg)</label><input id="p-weight" type="number" inputmode="numeric" min="30" max="250"></div>
+      <div><label for="p-stride">Longueur d'un pas (cm), 60 dans l'ancienne appli</label><input id="p-stride" type="number" inputmode="numeric" min="30" max="150"></div>
+      <div><label for="p-goal">Objectif de pas par jour</label><input id="p-goal" type="number" inputmode="numeric" min="1000" max="60000"></div>
+    </div>
+  </details>
+  <div class="marks"><button id="alarm" disabled>Régler le réveil</button><button id="alarmTry" disabled>Essayer dans 5 minutes</button></div>
+  <p id="alarmMsg" role="status"></p>
+  <p id="alarmNow" class="res"></p>
+  <p class="fine">Garde aussi le réveil du téléphone les premières nuits. Ce réglage désactive le rappel « bouge un peu » de la montre, s'il était actif.</p>
   <details><summary>Réglages</summary>
     <div class="set">
       <div><label for="age-in">Ton âge, pour estimer les zones d'effort</label><input id="age-in" type="number" inputmode="numeric" min="10" max="100"></div>
       <div><label for="limit">Alerte si le pouls dépasse (battements/min)</label><input id="limit" type="number" inputmode="numeric" min="80" max="220"></div>
+      <div><label for="batt">Alerte quand la batterie de la montre descend à (%, 0 pour désactiver)</label><input id="batt" type="number" inputmode="numeric" min="0" max="90"></div>
       <label class="check"><input id="gps" type="checkbox"> Mesurer la distance et l'allure par GPS</label>
-      <label class="check"><input id="sound" type="checkbox"> Ajouter un bip à la vibration d'alerte</label>
+      <label class="check"><input id="sound" type="checkbox"> Ajouter un bip aux vibrations d'alerte</label>
       <label class="check"><input id="wrist" type="checkbox"> Piloter la séance avec les boutons de la montre</label>
     </div>
     <p class="fine">Zones calculées avec un pouls maximal estimé à 220 moins l'âge : c'est une moyenne, ton maximum réel peut être différent. Seule la distance est enregistrée, pas ton parcours.</p>
@@ -147,7 +173,7 @@ for (const r of runs) if (!r.end) {
   if (!run && Date.now() - t < 600000) run = r; else r.end = t;
 }
 const SKEY = 'pouls-jogging-reglages';
-let conf = { age: '', limit: '', gps: true, sound: true, wrist: true };
+let conf = { age: '', limit: '', gps: true, sound: true, wrist: true, batt: 25 };
 try { Object.assign(conf, JSON.parse(localStorage.getItem(SKEY))); } catch (e) {}
 let saved = 0;
 
@@ -194,9 +220,33 @@ function receive(channel, b, at) {
 }
 const onValue = e => { const v = e.target.value; receive(e.target.uuid.slice(4, 8), new Uint8Array(v.buffer, v.byteOffset, v.byteLength), Date.now()); };
 const onBattery = e => showBattery(e.target.value.getUint8(0));
-function showBattery(n) { $('bat').textContent = 'Batterie ' + n + ' %'; }
+// Alerte de batterie : une fois au seuil, puis à chaque baisse de 5 points.
+let batc = null, batAt = 0, batWarned = null, buzzing = false, ringing = false;
+function showBattery(n) {
+  batAt = Date.now(); $('bat').textContent = 'Batterie ' + n + ' %';
+  const lim = +conf.batt;
+  if (!(lim > 0) || n > lim) { batWarned = null; $('batMsg').textContent = ''; return; }
+  $('batMsg').textContent = 'Batterie de la montre à ' + n + ' % : pense à la recharger.';
+  if (batWarned !== null && n > batWarned - 5) return;
+  batWarned = n; buzzing = true;
+  if (navigator.vibrate) navigator.vibrate([600, 200, 600, 200, 600]);
+  beep();
+}
+// La montre ne signale pas forcément chaque baisse : on relit toutes les 5 minutes.
+async function readBattery() {
+  sending = true; batAt = Date.now();
+  try { showBattery((await batc.readValue()).getUint8(0)); } catch (e) {} finally { sending = false; }
+}
+// F3 fait vibrer la montre jusqu'à l'ordre d'arrêt : en cas de coupure, l'arrêt repart à la reconnexion.
+async function buzz() {
+  ringing = true;
+  await ask([0xf3, 1, 1, 1], [0xf3], 600);
+  await new Promise(r => setTimeout(r, 2500));
+  await ask([0xf3, 1, 0xa1, 0xa1], [0xf3], 600); ringing = false;
+}
 
 async function link() {
+  batc = null;
   const server = await device.gatt.connect();
   const svc = await server.getPrimaryService(0xfff0);
   const pulse = await svc.getCharacteristic(0xfff1);
@@ -207,7 +257,7 @@ async function link() {
   try { const c = await (await server.getPrimaryService(0xfee7)).getCharacteristic(0xfec8); c.addEventListener('characteristicvaluechanged', onValue); await c.startNotifications(); } catch (e) {}
   try {
     const c = await (await server.getPrimaryService(0x180f)).getCharacteristic(0x2a19);
-    showBattery((await c.readValue()).getUint8(0));
+    batc = c; showBattery((await c.readValue()).getUint8(0));
     c.addEventListener('characteristicvaluechanged', onBattery); await c.startNotifications();
   } catch (e) {}
 }
@@ -273,7 +323,8 @@ function showCtl() {
   $('hr').disabled = sending || !!(run && active === HR);
   $('bp').disabled = sending || !!(run && active !== BP);
   $('sleep').disabled = sending || !!run || phase !== 'on' || !tx;
-  for (const id of ['steps', 'clock', 'text', 'sport']) $(id).disabled = sending;
+  $('alarm').disabled = $('alarmTry').disabled = $('sleep').disabled;
+  for (const id of ['steps', 'clock', 'text', 'sport', 'buzz']) $(id).disabled = sending;
 }
 // Suit ce que la montre annonce, que la mesure soit lancée du téléphone ou du poignet.
 function follow(b, at) {
@@ -354,6 +405,7 @@ $('text').onclick = () => command('Envoi du message…', async () => {
   const n = await sendText('Pouls jogging', '3.00 km 5:40/km 152 bpm');
   tell('Message envoyé' + (n ? ', la montre a répondu' : ', sans réponse de la montre') + ". S'affiche-t-il sur son écran ?");
 });
+$('buzz').onclick = () => command('Vibration de 3 secondes…', async () => { await buzz(); tell("Commande envoyée. La montre a-t-elle vibré ?"); });
 // A2 demande les séances de sport d'un jour : mode, date, durée, pas, calories.
 let found = null;
 $('sport').onclick = () => command('Lecture des séances des 3 derniers jours…', async () => {
@@ -459,6 +511,79 @@ for (let i = 0; i < 6; i++) {
   o.value = i; o.textContent = (i ? 'Du ' : 'Dernière nuit, du ') + d.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric' }); $('night').append(o);
 }
 showNights();
+// ---- Réveil : 83 envoie d'un coup 2 réveils, le profil et l'objectif (50 octets), réponse 23 (réussi) ou 03 (refusé) ----
+const AKEY = 'pouls-jogging-reveil', DAYS = ['lun', 'mar', 'mer', 'jeu', 'ven', 'sam', 'dim'];
+let wake = { list: [{ on: true, at: '07:00', days: [1, 1, 1, 1, 1, 0, 0] }, { on: false, at: '09:00', days: [0, 0, 0, 0, 0, 1, 1] }], sex: '', height: '', weight: '', stride: 60, goal: 10000, sent: null, trial: null };
+try { Object.assign(wake, JSON.parse(localStorage.getItem(AKEY))); } catch (e) {}
+const keepWake = () => { try { localStorage.setItem(AKEY, JSON.stringify(wake)); } catch (e) { say("Enregistrement impossible : l'espace du navigateur est plein ou bloqué."); } };
+const bits = days => days.reduce((a, d, i) => a | (d ? 2 << i : 0), 0); // lundi = 2, dimanche = 128
+function wakeBytes(alarms) {
+  const b = new Array(50).fill(0); b[0] = 0x83; b[1] = 47;
+  alarms.forEach((a, i) => { const p = 2 + 5 * i, [h, m] = a.at.split(':').map(Number); b[p] = a.on ? 1 : 0; b[p + 1] = h; b[p + 2] = m; b[p + 4] = bits(a.days); });
+  b[23] = 9; b[24] = 18; b[25] = 30; b[26] = 62; // rappel « bouge un peu » coupé (octet 22), valeurs de l'appli d'origine
+  b[35] = +wake.sex; b[36] = +wake.height; b[37] = +wake.weight; b[38] = b[39] = +wake.stride;
+  b[40] = 23; b[42] = 7; // valeurs fixes de l'appli d'origine, sans doute la plage de sommeil
+  const g = +wake.goal; b[44] = g >> 16; b[45] = g >> 8 & 255; b[46] = g & 255;
+  b[49] = b.slice(2, 49).reduce((a, x) => a ^ x, 0);
+  return b;
+}
+const wakeText = l => { const on = l.filter(a => a.on); return on.length ? on.map(a => a.at.replace(':', ' h ') + ' (' + (a.days.every(Boolean) ? 'tous les jours' : DAYS.filter((d, i) => a.days[i]).join(', ')) + ')').join(' et ') : 'aucun réveil'; };
+function showWake() {
+  $('alarmNow').textContent = wake.trial ? 'Essai en place à ' + wake.trial + '. Touche ensuite « Régler le réveil » pour remettre tes réveils.'
+    : !wake.sent ? '' : JSON.stringify(wake.sent) === JSON.stringify(wake.list) ? 'Sur la montre : ' + wakeText(wake.sent) : 'Changement pas encore envoyé. Sur la montre : ' + wakeText(wake.sent);
+}
+function wakeProblem() {
+  for (const a of wake.list) if (a.on && !/^\d\d:\d\d$/.test(a.at)) return "Choisis l'heure du réveil.";
+  for (const a of wake.list) if (a.on && !a.days.some(Boolean)) return 'Choisis au moins un jour.';
+  for (const [k, id, what] of [['sex', 'p-sex', 'ton sexe'], ['height', 'p-height', 'ta taille'], ['weight', 'p-weight', 'ton poids'], ['stride', 'p-stride', "la longueur d'un pas"], ['goal', 'p-goal', 'ton objectif de pas']]) {
+    const v = +wake[k], e = $(id);
+    if (!v || (k !== 'sex' && (v < +e.min || v > +e.max || v % 1))) { $('body').open = true; e.focus(); return 'Indique ' + what + ' dans le profil' + (k === 'sex' ? '.' : ' : un nombre entier de ' + e.min + ' à ' + e.max + '.'); }
+  }
+  return '';
+}
+function sendWake(trial) {
+  const out = m => { $('alarmMsg').textContent = m; }, bad = wakeProblem();
+  if (bad) { out(bad); return; }
+  return command('', async () => {
+    out('Envoi du réveil…');
+    try {
+      const c = await readClock();
+      if (!c) { out("La montre n'a pas donné son heure. Rien n'a été modifié."); return; }
+      if (Math.abs(c - Date.now()) > 120000) { out("La montre n'est pas à l'heure. Touche d'abord « Régler l'heure », puis recommence."); return; }
+      // L'essai prend la place du 2e réveil, seulement pour aujourd'hui.
+      const d = new Date(Date.now() + 5 * 60000), at = pad(d.getHours()) + ':' + pad(d.getMinutes());
+      const list = JSON.parse(JSON.stringify(wake.list)).map(a => a.at ? a : { ...a, at: '07:00' });
+      if (trial) list[1] = { on: true, at, days: DAYS.map((x, i) => i === (d.getDay() + 6) % 7 ? 1 : 0) };
+      const b = wakeBytes(list);
+      let r = null;
+      for (let i = 0; i < 50; i += 20) {
+        const cut = b.slice(i, i + 20);
+        if (i === 40) { r = await ask(cut, [0x23, 0x03]); break; }
+        write(Date.now(), 'envoi fff2 ' + cut.map(x => x.toString(16).padStart(2, '0')).join(' '));
+        const data = new Uint8Array(cut);
+        await (tx.properties.writeWithoutResponse ? tx.writeValueWithoutResponse(data) : tx.writeValueWithResponse(data));
+        await new Promise(k => setTimeout(k, 100));
+      }
+      if (!r) { out("La montre n'a pas confirmé. Recommence avant de compter sur ce réveil."); return; }
+      if (r[0] === 0x03) { out('La montre a refusé le réglage.'); return; }
+      wake.trial = trial ? at.replace(':', ' h ') : null; if (!trial) wake.sent = list;
+      keepWake(); showWake();
+      out(trial ? 'Essai envoyé : la montre doit vibrer à ' + wake.trial + '.' : 'Réglage confirmé par la montre.');
+    } catch (e) { out('Envoi interrompu : ' + e.message + ". Recommence avant de compter sur ce réveil."); }
+  });
+}
+$('alarm').onclick = () => sendWake(false);
+$('alarmTry').onclick = () => sendWake(true);
+wake.list.forEach((a, i) => {
+  const box = document.createElement('fieldset');
+  box.innerHTML = '<legend>Réveil ' + (i + 1) + '</legend><label class="check"><input type="checkbox"> Activé</label><label for="at' + i + '">Heure</label><input type="time" id="at' + i + '" style="width:100%"><div class="days">' + DAYS.map(d => '<label class="check"><input type="checkbox">' + d + '</label>').join('') + '</div>';
+  const [on, at, ...days] = box.querySelectorAll('input');
+  on.checked = a.on; at.value = a.at; days.forEach((d, k) => d.checked = !!a.days[k]);
+  box.oninput = () => { a.on = on.checked; a.at = at.value; a.days = days.map(d => d.checked ? 1 : 0); keepWake(); showWake(); };
+  $('alarms').append(box);
+});
+for (const k of ['sex', 'height', 'weight', 'stride', 'goal']) { $('p-' + k).value = wake[k]; $('p-' + k).oninput = () => { wake[k] = $('p-' + k).value; keepWake(); }; }
+showWake();
 // C6 demande les totaux du jour, réponse 26 : pas, calories, distance sur 3 octets chacun.
 $('steps').onclick = () => command('Lecture des pas…', async () => {
   const b = await ask([0xc6, 1, 8, 8], [0x26, 0x06]);
@@ -492,6 +617,9 @@ function watchLimit(v, at) {
   if (!run || over < 3 || at - warned < 15000) return; // 3 valeurs de suite, puis un rappel toutes les 15 s
   warned = at;
   if (navigator.vibrate) navigator.vibrate([400, 150, 400]);
+  beep();
+}
+function beep() {
   if (conf.sound && audio) for (const d of [0, .35]) {
     const o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime + d;
     o.frequency.value = 880; g.gain.value = .25; o.connect(g).connect(audio.destination); o.start(t); o.stop(t + .2);
@@ -597,6 +725,11 @@ $('pause').onclick = togglePause; $('lap').onclick = lap;
 function tick() {
   const now = Date.now(), old = !last || now - last[0] > 5000;
   if (want && run && (!last || now - last[0] > 12000)) revive();
+  if (phase === 'on' && tx && !sending) {
+    if (ringing) command('', async () => { await ask([0xf3, 1, 0xa1, 0xa1], [0xf3], 600); ringing = false; });
+    else if (buzzing) { buzzing = false; command('', buzz); }
+    else if (batc && now - batAt > 300000) readBattery();
+  }
   if (quit && !run && !sending && phase === 'on') { quit = false; measure(HR, false); }
   $('bpm').textContent = last ? last[1] : '--';
   $('bpm').className = last && old ? 'old' : '';
@@ -659,9 +792,9 @@ for (const n of ['Pouls', 'Tension', 'Oxygène', 'Mode sport', 'Pas', 'Sommeil',
 }
 $('seen').onsubmit = e => { e.preventDefault(); const v = $('note').value.trim(); if (v) write(Date.now(), '=== affiché : ' + v); $('note').value = ''; };
 $('explore').ontoggle = showLog;
-$('age-in').value = conf.age; $('limit').value = conf.limit; $('gps').checked = conf.gps; $('sound').checked = conf.sound; $('wrist').checked = conf.wrist;
-for (const id of ['age-in', 'limit', 'gps', 'sound', 'wrist']) $(id).oninput = () => {
-  conf = { age: $('age-in').value, limit: $('limit').value, gps: $('gps').checked, sound: $('sound').checked, wrist: $('wrist').checked };
+$('age-in').value = conf.age; $('limit').value = conf.limit; $('gps').checked = conf.gps; $('sound').checked = conf.sound; $('wrist').checked = conf.wrist; $('batt').value = conf.batt;
+for (const id of ['age-in', 'limit', 'gps', 'sound', 'wrist', 'batt']) $(id).oninput = () => {
+  conf = { age: $('age-in').value, limit: $('limit').value, gps: $('gps').checked, sound: $('sound').checked, wrist: $('wrist').checked, batt: $('batt').value };
   try { localStorage.setItem(SKEY, JSON.stringify(conf)); } catch (e) {}
   if (!conf.gps) gpsStop(); else if (run) gpsStart();
   tick();
