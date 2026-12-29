@@ -76,11 +76,33 @@ legend+*{clear:both}
 #batMsg{background:#fff;color:var(--deep);padding:8px 12px;border-radius:8px;margin:12px 0 0;font-weight:650}
 .night{height:44px;grid-column:1/-1}
 .fine{font-size:14px;color:#6a5650}
+body.gym #bpm{font-size:88px;margin:4px 0 0}
+body.gym #age{margin-bottom:8px}
+body.gym .lanes div:nth-child(2),body.gym .lanes div:nth-child(3){display:none}
+body.gym .lanes div:nth-child(4){border-top:0}
+body.gym .pair button#pause{grid-column:1/-1}
+body.gym main>:not(#gym):not(#msg){display:none}
+#gym p:empty{display:none}
+#gym h3{font-size:18px;margin:20px 0 8px}
+#gym .full{width:100%;min-height:72px;font-size:22px;background:var(--track);color:#fff;margin:8px 0}
+#gym .pair button{margin:0;color:var(--track);border-color:var(--track)}
+#gym button[aria-pressed=true]{background:var(--track);color:#fff}
+#gymClock{display:flex;justify-content:space-between;align-items:center;gap:12px;font-size:18px}
+#gymClock b{font-size:64px;line-height:1.1;font-variant-numeric:tabular-nums}
+.srow{display:grid;grid-template-columns:20px minmax(0,1fr) auto 48px;gap:8px;align-items:center;margin:8px 0}
+.srow label{display:flex;align-items:center;gap:6px;margin:0}
+.srow input{width:100%;padding:8px 4px;text-align:center;min-height:48px}
+.srow .step{display:flex;gap:4px}
+.srow .step input{flex:none;width:52px}
+.srow button{padding:0;width:48px}
+.ex{border-top:1px solid #e3d5d0;padding-bottom:4px}
+.ex .marks{margin:8px 0}
+textarea{width:100%;font:inherit;font-size:13px;margin-top:12px}
 </style>
 </head>
 <body>
 <header><div>
-  <div class="name"><strong>Pouls jogging</strong><strong class="ver">Version 2.8</strong></div>
+  <div class="name"><strong>Pouls jogging</strong><strong class="ver">Version 3.0</strong></div>
   <div class="top"><span id="state" role="status">Montre non connectée</span><span id="bat"></span></div>
   <p id="batMsg" role="alert"></p>
   <p id="bpm">--</p>
@@ -100,6 +122,7 @@ legend+*{clear:both}
 </div></header>
 <main>
   <p id="msg" role="alert"></p>
+  <section id="gym" hidden></section>
   <section id="ctl" hidden>
     <h2>Piloter la montre</h2>
     <div class="marks">
@@ -159,7 +182,7 @@ legend+*{clear:both}
     <p class="fine">Zones calculées avec un pouls maximal estimé à 220 moins l'âge : c'est une moyenne, ton maximum réel peut être différent. Le tracé reste dans ce navigateur : il ne sort du téléphone que si tu exportes le fichier GPX. Attention, il montre où tu commences et finis ta course, donc peut-être ton adresse.</p>
   </details>
   <details><summary>Boutons de la montre</summary>
-    <p>Sur la montre, ouvre le menu musique par un appui long. Lecture/pause démarre la séance, puis la met en pause ou la reprend. Suivant marque un tour, comme le bouton du menu image. Pour terminer, utilise le téléphone.</p>
+    <p>Sur la montre, ouvre le menu musique par un appui long. Lecture/pause démarre la séance, puis la met en pause ou la reprend. Suivant marque un tour, comme le bouton du menu image. En renfo, Suivant valide la série, ou lance et arrête le chrono d'un gainage. Pour terminer, utilise le téléphone.</p>
   </details>
   <details id="explore"><summary>Explorer les autres mesures</summary>
     <p>Touche le nom de la mesure, lance-la sur la montre, puis note le chiffre affiché. Cette partie n'envoie aucune commande à la montre.</p>
@@ -190,6 +213,7 @@ let saved = 0;
 // Durée sans les pauses.
 const elapsed = (r, now) => (r.end || r.paused || now) - r.start - (r.off || 0);
 function save() {
+  keepGym();
   try { localStorage.setItem(KEY, JSON.stringify(runs)); }
   catch (e) { say("Enregistrement impossible : l'espace du navigateur est plein ou bloqué."); }
 }
@@ -224,6 +248,7 @@ function receive(channel, b, at) {
   const v = channel === 'fff1' ? decode(b) : null;
   if (v === null) return;
   last = [at, v]; tries = 0;
+  if (gymOn() && !run.paused) gymPulse(v);
   if (run && !run.paused) { run.data.push([at, v, Math.round(run.dist || 0)]); if (at - saved > 15000) { saved = at; save(); } }
   if (!run || !run.paused) watchLimit(v, at);
   draw();
@@ -231,14 +256,14 @@ function receive(channel, b, at) {
 const onValue = e => { const v = e.target.value; receive(e.target.uuid.slice(4, 8), new Uint8Array(v.buffer, v.byteOffset, v.byteLength), Date.now()); };
 const onBattery = e => showBattery(e.target.value.getUint8(0));
 // Alerte de batterie : une fois au seuil, puis à chaque baisse de 5 points.
-let batc = null, batAt = 0, batWarned = null, buzzing = false, ringing = false;
+let batc = null, batAt = 0, batWarned = null, buzzing = 0, buzzAt = 0, ringing = false; // buzzing : durée de vibration demandée, en ms
 function showBattery(n) {
   batAt = Date.now(); $('bat').textContent = 'Batterie ' + n + ' %';
   const lim = +conf.batt;
   if (!(lim > 0) || n > lim) { batWarned = null; $('batMsg').textContent = ''; return; }
   $('batMsg').textContent = 'Batterie de la montre à ' + n + ' % : pense à la recharger.';
   if (batWarned !== null && n > batWarned - 5) return;
-  batWarned = n; buzzing = true;
+  batWarned = n; buzzing = 2500; buzzAt = 0;
   if (navigator.vibrate) navigator.vibrate([600, 200, 600, 200, 600]);
   beep();
 }
@@ -248,10 +273,10 @@ async function readBattery() {
   try { showBattery((await batc.readValue()).getUint8(0)); } catch (e) {} finally { sending = false; }
 }
 // F3 fait vibrer la montre jusqu'à l'ordre d'arrêt : en cas de coupure, l'arrêt repart à la reconnexion.
-async function buzz() {
+async function buzz(ms = 2500) {
   ringing = true;
   await ask([0xf3, 1, 1, 1], [0xf3], 600);
-  await new Promise(r => setTimeout(r, 2500));
+  await new Promise(r => setTimeout(r, ms));
   await ask([0xf3, 1, 0xa1, 0xa1], [0xf3], 600); ringing = false;
 }
 
@@ -674,7 +699,7 @@ function splitKm(before, t0, t1) {
   }
 }
 function gpsStart() {
-  if (!conf.gps || gpsId !== null || !navigator.geolocation) return;
+  if (!conf.gps || (run && run.gym) || gpsId !== null || !navigator.geolocation) return;
   gpsId = navigator.geolocation.watchPosition(onPlace, e => { if (e.code === 1) { gpsStop(); say("GPS refusé : la séance continue sans distance ni allure."); } }, { enableHighAccuracy: true, maximumAge: 1000 });
 }
 function gpsStop() { if (gpsId !== null) navigator.geolocation.clearWatch(gpsId); gpsId = null; anchor = null; smooth = null; trail = []; }
@@ -684,21 +709,26 @@ function pace(m, ms) { if (m < 20) return '--'; const s = Math.round(ms / m); re
 async function keepAwake() { try { if (run && document.visibilityState === 'visible') lock = await navigator.wakeLock.request('screen'); } catch (e) {} }
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') save(); else keepAwake(); });
 
-function start() {
+// Une séance envoyée par le carnet passe avant la séance libre.
+function begin() { if (gym && !gym.end) start(gym); else start(); }
+function start(g) {
   try { audio = audio || new AudioContext(); audio.resume(); } catch (e) {}
-  say(''); run = { start: Date.now(), end: null, data: [] }; runs.unshift(run); save(); keepAwake(); gpsStart(); setPhase(phase); draw(); $('lapOut').textContent = '';
+  say(''); run = { start: Date.now(), end: null, data: [] }; if (g) { run.gym = g.label; g.go = true; g.rest = g.hold = null; g.credit = g.cur; gymNote = ''; } runs.unshift(run); save(); keepAwake(); gpsStart(); setPhase(phase); draw(); $('lapOut').textContent = '';
   if (tx) { want = true; quit = false; tries = 0; lastTry = 0; if (active !== HR) revive(); } // le pouls suit la séance
 }
 function togglePause() {
   if (!run) return;
   const now = Date.now();
-  if (run.paused) { run.off = (run.off || 0) + now - run.paused; run.paused = null; }
+  if (run.paused) {
+    if (gymOn()) { if (gym.rest) gym.rest.end += now - run.paused; if (gym.hold) gym.hold.start += now - run.paused; }
+    run.off = (run.off || 0) + now - run.paused; run.paused = null;
+  }
   else run.paused = now;
   anchor = null; smooth = null; trail = []; over = 0; // le trajet fait en pause ne compte pas
   save(); setPhase(phase); tick();
 }
 function lap() {
-  if (!run || run.paused) return;
+  if (!run || run.paused || run.gym) return;
   const now = Date.now(), ms = elapsed(run, now), d = run.dist || 0;
   run.laps = run.laps || [];
   const p = run.laps[run.laps.length - 1] || [0, 0, 0];
@@ -712,15 +742,18 @@ function wristButton(b, at) {
   if (!conf.wrist || phase !== 'on' || (key !== 1 && key !== 3) || at - pressed < 700) return;
   if (key === 3 && (!run || run.paused)) return;
   pressed = at;
-  if (key === 3) lap(); else if (run) togglePause(); else start();
+  if (key === 3) { if (gymOn()) { if (!gymNext(true)) return; } else lap(); } else if (run) togglePause(); else begin();
   if (navigator.vibrate) navigator.vibrate(key === 3 ? [80, 80, 80] : 200);
 }
 function stop() {
   if (run.paused) togglePause();
+  if (gymOn()) gymEnd();
+  const wasGym = run.gym;
   run.end = Date.now(); gpsStop(); over = 0;
-  if (!run.data.length && !(run.dist > 0)) { runs.splice(runs.indexOf(run), 1); say("Séance non enregistrée : aucun pouls ni distance reçus. Lance la mesure du pouls sur la montre."); }
+  if (!run.data.length && !(run.dist > 0)) { runs.splice(runs.indexOf(run), 1); if (!wasGym) say("Séance non enregistrée : aucun pouls ni distance reçus. Lance la mesure du pouls sur la montre."); }
   run = null; save(); if (lock) { lock.release(); lock = null; }
   setPhase(phase); list(); draw();
+  if (wasGym) $('gym').scrollIntoView();
   quit = want; tick(); // séance finie : on coupe le pouls pour ménager la batterie
 }
 function setPhase(p) {
@@ -728,9 +761,10 @@ function setPhase(p) {
   $('state').textContent = { off: 'Montre non connectée', busy: 'Connexion…', on: 'Montre connectée', lost: 'Connexion perdue, nouvel essai…' }[p];
   $('main').disabled = p === 'busy';
   if (p !== 'on') setActive(null); else showCtl();
-  $('mainText').textContent = p === 'busy' ? 'Connexion…' : p === 'off' ? (run ? 'Reconnecter la montre' : 'Connecter la montre') : run ? 'Maintenir pour terminer' : 'Démarrer la séance';
+  $('mainText').textContent = p === 'busy' ? 'Connexion…' : p === 'off' ? (run ? 'Reconnecter la montre' : 'Connecter la montre') : run ? 'Maintenir pour terminer' : gym && !gym.end ? 'Démarrer : ' + gym.label : 'Démarrer la séance';
   $('end').hidden = !(run && p === 'off');
-  $('pair').hidden = !run; $('pause').textContent = run && run.paused ? 'Reprendre' : 'Mettre en pause'; $('lap').disabled = !!(run && run.paused);
+  $('pair').hidden = !run; $('pause').textContent = run && run.paused ? 'Reprendre' : 'Mettre en pause'; $('lap').disabled = !!(run && run.paused); $('lap').hidden = !!(run && run.gym);
+  gymDraw();
 }
 // Terminer demande un appui long : un contact dans la poche ou la main ne coupe pas la séance.
 let holdT = null, held = false;
@@ -742,18 +776,213 @@ $('main').oncontextmenu = e => e.preventDefault();
 $('main').onclick = e => {
   if (held) { held = false; return; }
   if (holding()) { if (e.detail === 0) stop(); return; } // clavier ou lecteur d'écran
-  if (phase === 'off') { try { audio = audio || new AudioContext(); audio.resume(); } catch (x) {} connect(); } else start();
+  if (phase === 'off') { try { audio = audio || new AudioContext(); audio.resume(); } catch (x) {} connect(); } else begin();
 };
 $('end').onclick = () => stop();
 $('pause').onclick = togglePause; $('lap').onclick = lap;
+
+// ---- Séance de renfo préparée dans le carnet : la montre fait avancer les séries et vibre à la fin des repos ----
+const GKEY = 'pouls-jogging-renfo';
+let gym = null, nextPlan = null, openRows = new Set(), gymNote = '';
+try { gym = JSON.parse(localStorage.getItem(GKEY)); } catch (e) {}
+const keepGym = () => { try { if (gym) localStorage.setItem(GKEY, JSON.stringify(gym)); else localStorage.removeItem(GKEY); } catch (e) { say("Enregistrement impossible : l'espace du navigateur est plein ou bloqué."); } };
+const esc = s => String(s === null || s === undefined ? '' : s).replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
+const num = (v, d = null) => v === null || v === undefined || v === '' || !isFinite(v) ? d : Math.max(0, Math.min(9999, +v));
+const gymOn = () => !!(gym && run && run.gym);
+// Seules les pages d'artefact de claude.ai peuvent recevoir la séance (et localhost pour les essais).
+const goodFrom = o => /^https:\/\/[0-9a-f-]+\.frame\.claudeusercontent\.com$/.test(o) || (location.hostname === 'localhost' && /^http:\/\/localhost:\d+$/.test(o));
+function readPlan(p) {
+  if (!p || p.v !== 1 || typeof p.id !== 'string' || !Array.isArray(p.ex) || !p.ex.length || p.ex.length > 40) return null;
+  const ex = p.ex.map(e => ({
+    nom: String(e.nom).slice(0, 80), note: String(e.note || '').slice(0, 300), sec: !!e.sec, assist: !!e.assist,
+    cible: num(e.cible, 10), min: num(e.min, 10), max: num(e.max, 12), repos: num(e.repos, 60), cotes: e.cotes === 2 ? 2 : 1,
+    duo: Number.isInteger(e.duo) && p.ex[e.duo] ? e.duo : null, res: ['F', 'OK', 'D'].includes(e.res) ? e.res : '', gene: !!e.gene,
+    series: (Array.isArray(e.series) ? e.series : []).slice(0, 20).map(x => ({ kg: num(x.kg), reps: num(x.reps), fait: !!x.fait })), p: [0, 0, 0]
+  }));
+  const g = { id: p.id.slice(0, 80), label: String(p.label || 'Renfo').slice(0, 60), from: goodFrom(p.from) ? p.from : '', ex, cur: 0, credit: -1, last: null, rest: null, hold: null, go: false, end: null, fin: '', sent: false, p: [0, 0, 0] };
+  g.cur = ex.findIndex(e => undone(e) >= 0);
+  return g;
+}
+const undone = e => e.series.findIndex(x => !x.fait);
+const started = g => g.go || g.ex.some(e => e.p[0]);
+// Le plan arrive derrière le # de l'adresse : il n'est pas transmis au serveur, et on l'efface aussitôt.
+function takePlan() {
+  if (!location.hash.startsWith('#seance=')) return;
+  let g = null;
+  try { g = readPlan(JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(location.hash.slice(8).replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0))))); } catch (e) {}
+  window.history.replaceState(null, '', location.pathname + location.search);
+  if (!g) { say("La séance envoyée par le carnet est illisible. Relance-la depuis le carnet."); return; }
+  if (gym && gym.id === g.id && started(gym) && !gym.sent) { gym.from = g.from || gym.from; keepGym(); return; } // déjà commencée : on la garde
+  if (gymOn() || (gym && started(gym) && !gym.sent)) { nextPlan = g; return; }
+  gym = g; nextPlan = null; gymNote = ''; openRows.clear(); keepGym();
+}
+function gymBuzz(ms) {
+  if (phase === 'on' && tx) { buzzing = ms; buzzAt = Date.now(); return; }
+  if (navigator.vibrate) navigator.vibrate([400, 150, 400]); // sans la montre, le téléphone prend le relais
+  beep();
+}
+function follows(i) {
+  const L = gym.ex, e = L[i];
+  if (e.duo !== null && undone(L[e.duo]) >= 0) return e.duo;
+  for (let k = 0; k < L.length; k++) if (undone(L[(i + k) % L.length]) >= 0) return (i + k) % L.length;
+  return -1;
+}
+function finishSet(i, reps) {
+  const e = gym.ex[i], j = undone(e), now = Date.now(); if (j < 0) return;
+  const x = e.series[j];
+  if (reps !== undefined) x.reps = reps; else if (x.reps === null) x.reps = e.cible;
+  x.fait = true; gym.last = [i, j, now];
+  // Exercice sans repos, fait pendant le repos d'un autre : le repos en cours continue.
+  if (!e.repos && i !== gym.cur && gym.rest) { save(); gymDraw(); return; }
+  gym.cur = follows(i); gym.credit = i;
+  gym.rest = e.repos && gym.cur >= 0 ? { end: now + e.repos * 1000, rung: false } : null;
+  if (!gym.rest) gym.credit = gym.cur < 0 ? i : gym.cur;
+  save(); gymDraw();
+}
+// Bouton « suivant » de la montre, ou grand bouton du téléphone.
+function gymNext(wrist) {
+  if (!gymOn() || run.paused || gym.cur < 0) return false;
+  const now = Date.now(), e = gym.ex[gym.cur], h = gym.hold;
+  if (!e.sec) {
+    if (wrist && gym.last && now - gym.last[2] < 10000) return false; // double appui
+    finishSet(gym.cur); return true;
+  }
+  if (!h) { gym.rest = null; gym.credit = gym.cur; gym.hold = { start: now + 5000, side: 1, vals: [], rung: false }; }
+  else if (now < h.start + 1000) return false;
+  else {
+    h.vals.push(Math.floor((now - h.start) / 1000));
+    if (h.side < e.cotes) { h.side++; h.start = now + 5000; h.rung = false; }
+    else { gym.hold = null; finishSet(gym.cur, Math.min(...h.vals)); return true; }
+  }
+  save(); gymDraw(); return true;
+}
+function gymEnd() {
+  const d = new Date(); gym.hold = gym.rest = null; gym.end = d.getTime(); gym.fin = d.getHours() + 'h' + pad(d.getMinutes()); gymNote = '';
+}
+const mean = p => p[0] ? { moy: Math.round(p[1] / p[0]), max: p[2] } : null;
+function gymPulse(v) { for (const p of [gym.p, gym.credit >= 0 ? gym.ex[gym.credit].p : [0, 0, 0]]) { p[0]++; p[1] += v; p[2] = Math.max(p[2], v); } }
+const gymResult = () => ({ type: 'seance-montre', v: 1, id: gym.id, fin: gym.fin, pouls: mean(gym.p), ex: gym.ex.map(e => ({ nom: e.nom, series: e.series.map(x => ({ kg: x.kg, reps: x.reps, fait: x.fait })), res: e.res, gene: e.gene, pouls: mean(e.p) })) });
+let ackT = null;
+function gymSend() {
+  let ok = false;
+  try { if (window.opener && gym.from) { window.opener.postMessage(gymResult(), gym.from); ok = true; } } catch (e) {}
+  const fail = "Le carnet n'a pas répondu. Touche « Copier pour le carnet », puis colle dans le carnet, sous « Coller le retour de la montre ».";
+  gymNote = ok ? 'Envoi au carnet…' : fail; gymDraw();
+  clearTimeout(ackT); if (ok) ackT = setTimeout(() => { if (gym && !gym.sent) { gymNote = fail; gymDraw(); } }, 5000);
+}
+addEventListener('message', e => {
+  if (!gym || !gym.from || e.origin !== gym.from || !e.data || e.data.type !== 'seance-recue' || e.data.id !== gym.id || !gym.end) return;
+  clearTimeout(ackT); gym.sent = true; gymNote = 'Séance reçue par le carnet. Retourne dans son onglet pour la vérifier et la terminer.'; keepGym(); gymDraw();
+});
+async function gymCopy() {
+  const t = JSON.stringify(gymResult());
+  try { await navigator.clipboard.writeText(t); gymNote = 'Copié. Dans le carnet, ouvre la séance et colle sous « Coller le retour de la montre ».'; gymDraw(); }
+  catch (e) { gymNote = 'Copie automatique impossible : sélectionne ce texte et copie-le.'; gymDraw(); $('gym').insertAdjacentHTML('beforeend', '<textarea readonly rows="6" aria-label="Séance à copier">' + esc(t) + '</textarea>'); $('gym').lastElementChild.select(); }
+}
+const kgText = k => k === null ? '' : String(k).replace('.', ',') + ' kg';
+const aim = e => (e.sec ? e.cible + ' s' : (e.min === e.max ? e.max : e.min + ' à ' + e.max) + ' répétitions') + (e.cotes === 2 ? ' par côté' : '');
+const load = (e, x) => e.sec || x.kg === null || (!x.kg && !e.assist) ? '' : ', ' + kgText(x.kg) + (e.assist ? " d'assistance" : '');
+function setRow(i, j) {
+  const e = gym.ex[i], x = e.series[j], at = ' data-i="' + i + '" data-j="' + j + '"', who = e.nom + ', série ' + (j + 1);
+  return '<div class="srow"><b>' + (j + 1) + '</b>' + (e.sec ? '<span></span>' : '<label><input type="number" inputmode="decimal" step="0.5" min="0" data-f="kg"' + at + ' value="' + esc(x.kg) + '" aria-label="Kilos, ' + esc(who) + '"> kg</label>')
+    + '<span class="step"><button data-g="less"' + at + ' aria-label="Moins, ' + esc(who) + '">−</button><input type="number" inputmode="numeric" min="0" data-f="reps"' + at + ' value="' + esc(x.reps) + '" placeholder="' + e.cible + '" aria-label="' + (e.sec ? 'Secondes, ' : 'Répétitions, ') + esc(who) + '"><button data-g="more"' + at + ' aria-label="Plus, ' + esc(who) + '">+</button></span>'
+    + '<button class="tick" data-g="tick"' + at + ' aria-pressed="' + x.fait + '" aria-label="Faite, ' + esc(who) + '">✓</button></div>';
+}
+const feel = i => '<div class="marks">' + [['F', 'Facile'], ['OK', 'OK'], ['D', 'Dur']].map(([k, t]) => '<button data-g="feel" data-i="' + i + '" data-v="' + k + '" aria-pressed="' + (gym.ex[i].res === k) + '">' + t + '</button>').join('') + '<button data-g="gene" data-i="' + i + '" aria-pressed="' + gym.ex[i].gene + '">Gêne</button></div>';
+function gymDraw() {
+  const box = $('gym'); box.hidden = !gym; document.body.classList.toggle('gym', gymOn());
+  if (!gym) { box.textContent = ''; return; }
+  const L = gym.ex, on = gymOn(), total = L.reduce((n, e) => n + e.series.length, 0), made = L.reduce((n, e) => n + e.series.filter(x => x.fait).length, 0);
+  let h = '';
+  if (nextPlan) h += '<p class="fine">Le carnet a envoyé une autre séance (' + esc(nextPlan.label) + '), mais celle-ci n\'a pas encore été renvoyée.</p>' + (on ? '' : '<button data-g="swap">Oublier celle-ci et prendre la nouvelle</button>');
+  if (gym.end) {
+    const p = mean(gym.p);
+    h += '<h2>' + esc(gym.label) + ' : séance finie</h2><p>' + made + ' séries faites sur ' + total + (p ? '. Pouls moyen ' + p.moy + ', maximum ' + p.max : '. Aucun pouls reçu') + '.</p>'
+      + '<div class="marks"><button class="full" data-g="send">' + (gym.sent ? 'Renvoyer au carnet' : 'Envoyer au carnet') + '</button><button data-g="copy">Copier pour le carnet</button><button data-g="drop">Effacer d\'ici</button></div>';
+  } else if (!on) {
+    h += '<h2>' + esc(gym.label) + ' : séance ' + (gym.go ? 'interrompue' : 'prête') + '</h2><p>' + (run ? 'Termine d\'abord la séance en cours.' : phase === 'on' ? L.length + ' exercices, ' + total + ' séries.' : 'Connecte d\'abord la montre, avec le bouton en haut. Sans elle, le téléphone vibrera à sa place.') + '</p>'
+      + '<div class="marks">' + (run ? '' : '<button class="full" data-g="begin">' + (gym.go ? 'Reprendre' : phase === 'on' ? 'Commencer' : 'Commencer sans la montre') + '</button>') + (gym.go && !run ? '<button data-g="close">Terminer ici</button>' : '') + '<button data-g="drop">Abandonner</button></div>';
+  } else if (gym.cur < 0) {
+    h += '<h2>Toutes les séries sont faites</h2><button class="full" data-g="stop">Terminer la séance</button>';
+  } else {
+    const e = L[gym.cur], j = undone(e), x = e.series[j], wait = gym.hold && Date.now() < gym.hold.start;
+    h += '<p class="fine">Exercice ' + (gym.cur + 1) + ' sur ' + L.length + ', séries faites : ' + made + ' sur ' + total + '</p><h2>' + (gym.rest ? 'Ensuite : ' : '') + esc(e.nom) + '</h2><p class="res">Série ' + (j + 1) + ' sur ' + e.series.length + ' : ' + aim(e) + '<span id="gymKg">' + load(e, x) + '</span></p>' + (e.note ? '<p class="fine">' + esc(e.note) + '</p>' : '')
+      + (gym.rest || e.sec ? '' : setRow(gym.cur, j))
+      + '<div id="gymClock"' + (gym.rest || gym.hold ? '' : ' hidden') + '><span id="gymWhat"></span><b id="gymTime"></b></div>'
+      + '<button class="full" data-g="next"' + (run.paused || wait ? ' disabled' : '') + '>' + (!e.sec ? 'Série faite' : !gym.hold ? 'Lancer le chrono' : gym.hold.side < e.cotes ? 'Passer au côté 2' : 'Arrêter le chrono') + '</button>'
+      + (gym.rest ? '<div class="pair"><button data-g="plus">+30 s</button><button data-g="skip">Arrêter le repos</button></div>' : '');
+  }
+  if (on && gym.last) { const [i, j] = gym.last; if (L[i].series[j]) h += '<h3>Dernière série : ' + esc(L[i].nom) + '</h3>' + setRow(i, j) + feel(i); }
+  h += '<h3>Exercices</h3>' + L.map((e, i) => {
+    const p = mean(e.p), n = e.series.filter(x => x.fait).length;
+    return '<details class="ex" data-row="' + i + '"' + (openRows.has(i) ? ' open' : '') + '><summary>' + (on && i === gym.cur ? 'En cours : ' : '') + esc(e.nom) + ' <small>' + n + '/' + e.series.length + (p ? ', pouls ' + p.moy + ', max ' + p.max : '') + '</small></summary>' + e.series.map((x, j) => setRow(i, j)).join('') + feel(i)
+      + (on && !gym.hold && n < e.series.length ? '<div class="marks">' + (i !== gym.cur ? '<button data-g="pick" data-i="' + i + '">Faire maintenant</button>' : '') + (!e.repos && i !== gym.cur && gym.rest ? '<button data-g="extra" data-i="' + i + '">Série faite pendant ce repos</button>' : '') + '</div>' : '') + '</details>';
+  }).join('');
+  box.innerHTML = '<p role="status">' + esc(gymNote) + '</p>' + h;
+  gymTick();
+}
+function gymTick() {
+  if (!gymOn() || !$('gymTime')) return;
+  const now = run.paused || Date.now(), r = gym.rest, k = gym.hold, e = gym.ex[gym.cur], put = (a, b) => { $('gymWhat').textContent = a; $('gymTime').textContent = b; };
+  if (k) {
+    const side = e.cotes === 2 ? ', côté ' + k.side : '', s = Math.floor((now - k.start) / 1000);
+    if (now < k.start) { put('Mets-toi en position' + side, String(Math.ceil((k.start - now) / 1000))); return; }
+    put('Tiens' + side + ', objectif ' + e.cible + ' s', dur(s * 1000));
+    const b = document.querySelector('[data-g=next]'); if (b && !run.paused) b.disabled = s < 1;
+    if (s >= e.cible && !k.rung && !run.paused) { k.rung = true; gymBuzz(1500); }
+  } else if (r) {
+    const left = Math.ceil((r.end - now) / 1000);
+    put(left > 0 ? 'Repos' : 'Repos fini, à toi', left > 0 ? dur(left * 1000) : '+' + dur(-left * 1000));
+    if (left <= 0 && !r.rung && !run.paused) { r.rung = true; gym.credit = gym.cur; gymBuzz(2000); save(); }
+  }
+}
+$('gym').addEventListener('toggle', e => { const i = +e.target.dataset.row; if (e.target.open) openRows.add(i); else openRows.delete(i); }, true);
+$('gym').onclick = ev => {
+  const b = ev.target.closest('[data-g]'); if (!b || !gym) return;
+  const act = b.dataset.g, i = +b.dataset.i, j = +b.dataset.j, e = gym.ex[i], x = e && e.series[j];
+  if (act === 'drop' || act === 'swap') {
+    if (started(gym) && !gym.sent && !b.dataset.sure) { b.dataset.sure = 1; b.textContent = 'Confirmer : tout effacer ici'; return; }
+    gym = act === 'swap' ? nextPlan : null; nextPlan = null; gymNote = ''; openRows.clear(); keepGym(); setPhase(phase); return;
+  }
+  if (act === 'begin') { begin(); return; }
+  if (act === 'close') { gymEnd(); keepGym(); setPhase(phase); return; }
+  if (act === 'stop') { stop(); return; }
+  if (act === 'send') { gymSend(); return; }
+  if (act === 'copy') { gymCopy(); return; }
+  if (act === 'next') { gymNext(false); return; }
+  if (act === 'extra') { finishSet(i); return; }
+  if (act === 'plus') { gym.rest.end = Math.max(gym.rest.end, Date.now()) + 30000; gym.rest.rung = false; }
+  if (act === 'skip') { gym.rest = null; gym.credit = gym.cur; }
+  if (act === 'pick') { gym.cur = i; if (!gym.rest) gym.credit = i; openRows.delete(i); }
+  if (act === 'feel') e.res = e.res === b.dataset.v ? '' : b.dataset.v;
+  if (act === 'gene') e.gene = !e.gene;
+  if (act === 'less' || act === 'more') x.reps = Math.max(0, x.reps === null ? e.cible : x.reps + (act === 'more' ? 1 : -1) * (e.sec ? 5 : 1));
+  if (act === 'tick') {
+    x.fait = !x.fait; if (x.fait && x.reps === null) x.reps = e.cible;
+    if (gym.cur < 0 || undone(gym.ex[gym.cur]) < 0) { gym.cur = follows(gym.cur < 0 ? i : gym.cur); gym.hold = null; if (!gym.rest) gym.credit = gym.cur; }
+  }
+  gym.sent = false; save(); gymDraw();
+};
+$('gym').oninput = ev => {
+  const t = ev.target, f = t.dataset.f; if (!f) return;
+  const i = +t.dataset.i, j = +t.dataset.j, L = gym.ex[i].series, v = num(t.value);
+  L[j][f] = v; if (f === 'kg') L.forEach((x, k) => { if (k > j && !x.fait) x.kg = v; }); // la charge suit pour les séries à venir
+  for (const o of $('gym').querySelectorAll('input[data-f="' + f + '"][data-i="' + i + '"]')) if (o !== t) { const w = L[+o.dataset.j][f]; o.value = w === null ? '' : w; }
+  if (i === gym.cur && $('gymKg') && undone(gym.ex[i]) >= 0) $('gymKg').textContent = load(gym.ex[i], L[undone(gym.ex[i])]);
+  gym.sent = false; keepGym();
+};
+addEventListener('hashchange', () => { takePlan(); setPhase(phase); });
 
 // ---- Affichage ----
 function tick() {
   const now = Date.now(), old = !last || now - last[0] > 5000;
   if (want && run && (!last || now - last[0] > 12000)) revive();
+  gymTick();
+  if (buzzing && buzzAt && now - buzzAt > 8000) buzzing = 0; // trop tard pour signaler la fin d'un repos
+  if (buzzing && buzzAt && phase !== 'on') { buzzing = 0; gymBuzz(0); } // montre perdue entre-temps : le téléphone vibre
   if (phase === 'on' && tx && !sending) {
     if (ringing) command('', async () => { await ask([0xf3, 1, 0xa1, 0xa1], [0xf3], 600); ringing = false; });
-    else if (buzzing) { buzzing = false; command('', buzz); }
+    else if (buzzing) { const ms = buzzing; buzzing = 0; command('', () => buzz(ms)); }
     else if (batc && now - batAt > 300000) readBattery();
   }
   if (quit && !run && !sending && phase === 'on') { quit = false; measure(HR, false); }
@@ -856,7 +1085,7 @@ function list() {
   if (!done.length) { const li = document.createElement('li'); li.textContent = "Aucune séance pour l'instant."; ul.append(li); return; }
   for (const r of done) {
     const s = stats(r.data), li = document.createElement('li'), p = document.createElement('p'), sm = document.createElement('small'), act = document.createElement('div');
-    p.textContent = new Date(r.start).toLocaleString('fr-FR', { dateStyle: 'medium', timeStyle: 'short' }) + ' ';
+    p.textContent = new Date(r.start).toLocaleString('fr-FR', { dateStyle: 'medium', timeStyle: 'short' }) + (r.gym ? ', renfo ' + r.gym.toLowerCase() : '') + ' ';
     sm.textContent = dur(elapsed(r)) + (r.dist ? ', ' + (r.dist / 1000).toFixed(2).replace('.', ',') + ' km en ' + pace(r.dist, elapsed(r)) + ' min/km' : '') + (r.laps && r.laps.length ? ', ' + (r.laps.length + 1) + ' tours' : '') + (s ? ', moyenne ' + s.avg + ', de ' + s.lo + ' à ' + s.hi : ', aucune valeur');
     p.append(document.createElement('br'), sm);
     act.className = 'act';
@@ -886,7 +1115,7 @@ for (const id of ['age-in', 'limit', 'gps', 'sound', 'wrist', 'batt', 'track']) 
 $('copy').onclick = async () => { try { await navigator.clipboard.writeText(log.join('\n')); $('copy').textContent = 'Copié'; } catch (e) { $('copy').textContent = 'Copie impossible'; } setTimeout(() => $('copy').textContent = 'Copier les messages', 2000); };
 addEventListener('resize', draw);
 setInterval(tick, 1000);
-setPhase('off'); list(); draw();
+takePlan(); setPhase('off'); list(); draw();
 if (run) { say('Séance en cours retrouvée. Reconnecte la montre pour continuer.'); gpsStart(); }
 if (!navigator.bluetooth) say("Le Bluetooth n'est pas disponible ici. Ouvre cette page dans Chrome sur Android, à une adresse qui commence par https.");
 </script>
