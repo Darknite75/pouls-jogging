@@ -13,6 +13,8 @@ body{margin:0;background:#fff;color:var(--ink);font:16px/1.5 system-ui,Roboto,"S
 header{background:var(--track);color:#fff;padding:16px 20px 24px}
 main{padding:20px;max-width:720px;margin:auto}
 header>div{max-width:680px;margin:auto}
+.name{display:flex;justify-content:space-between;align-items:center;gap:12px;font-size:18px;margin-bottom:12px}
+.ver{background:#fff;color:var(--deep);padding:4px 12px;border-radius:8px}
 .top{display:flex;justify-content:space-between;gap:12px;font-size:15px}
 #bpm{font-size:clamp(120px,42vw,220px);font-weight:800;line-height:.95;letter-spacing:-.04em;font-variant-numeric:tabular-nums;margin:14px 0 0}
 #bpm.old{opacity:.55}
@@ -60,6 +62,7 @@ pre{overflow:auto;max-height:240px;background:#f6efec;padding:12px;border-radius
 </head>
 <body>
 <header><div>
+  <div class="name"><strong>Pouls jogging</strong><strong class="ver">Version 2.1</strong></div>
   <div class="top"><span id="state" role="status">Montre non connectée</span><span id="bat"></span></div>
   <p id="bpm">--</p>
   <p id="age">battements par minute</p>
@@ -96,7 +99,7 @@ pre{overflow:auto;max-height:240px;background:#f6efec;padding:12px;border-radius
     <button id="copy">Copier les messages</button>
     <pre id="log">Aucun message</pre>
   </details>
-  <p class="fine">Les mesures restent dans ce navigateur, rien n'est envoyé en ligne. Valeurs indicatives, sans usage médical : en cas de malaise, arrête-toi. Pendant la course, garde cette page affichée et l'écran allumé. Version 2.</p>
+  <p class="fine">Les mesures restent dans ce navigateur, rien n'est envoyé en ligne. Valeurs indicatives, sans usage médical : en cas de malaise, arrête-toi. Pendant la course, garde cette page affichée et l'écran allumé.</p>
 </main>
 <script>
 const $ = id => document.getElementById(id);
