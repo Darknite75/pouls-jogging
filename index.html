@@ -32,7 +32,10 @@ button{font:inherit;font-weight:650;min-height:48px;padding:10px 18px;border-rad
 #main span{position:relative}
 #main.hold::before{content:"";position:absolute;inset:0;background:#f0b9ac;transform-origin:left;animation:fill 1.2s linear}
 @keyframes fill{from{transform:scaleX(0)}}
-#end{width:100%;margin-top:10px;background:transparent;color:#fff;border-color:#fff}
+#end,.pair button{width:100%;margin-top:10px;background:transparent;color:#fff;border-color:#fff}
+.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+#lapOut:empty{display:none}
+#lapOut{margin:12px 0 0}
 [hidden]{display:none!important}
 .set{display:grid;gap:14px;margin:8px 0 16px}
 .set input[type=number]{width:100%}
@@ -53,17 +56,18 @@ li small{font-size:14px;color:#6a5650}
 .marks{display:flex;flex-wrap:wrap;gap:8px}
 form{margin:16px 0}
 label{display:block;margin-bottom:6px}
-input{font:inherit;flex:1;min-height:44px;padding:8px 12px;border:2px solid #b89f97;border-radius:8px;background:#fff;color:inherit}
+input,select{font:inherit;flex:1;min-height:44px;padding:8px 12px;border:2px solid #b89f97;border-radius:8px;background:#fff;color:inherit}
 summary{min-height:44px;padding:10px 0;font-weight:650;cursor:pointer}
 pre{overflow:auto;max-height:240px;background:#f6efec;padding:12px;border-radius:8px;font-size:13px}
 #msg:not(:empty){background:#fff3c9;padding:12px;border-radius:8px;margin:0 0 16px}
 .res{font-size:20px;font-weight:650;margin:8px 0}
+.night{height:44px;grid-column:1/-1}
 .fine{font-size:14px;color:#6a5650}
 </style>
 </head>
 <body>
 <header><div>
-  <div class="name"><strong>Pouls jogging</strong><strong class="ver">Version 2.3</strong></div>
+  <div class="name"><strong>Pouls jogging</strong><strong class="ver">Version 2.5</strong></div>
   <div class="top"><span id="state" role="status">Montre non connectée</span><span id="bat"></span></div>
   <p id="bpm">--</p>
   <p id="age">battements par minute</p>
@@ -75,6 +79,8 @@ pre{overflow:auto;max-height:240px;background:#f6efec;padding:12px;border-radius
     <div><b id="avg">--</b><span>Pouls moyen</span></div>
   </div>
   <button id="main"><span id="mainText">Connecter la montre</span></button>
+  <div class="pair" id="pair" hidden><button id="pause">Mettre en pause</button><button id="lap">Marquer un tour</button></div>
+  <p id="lapOut" role="status"></p>
   <button id="end" hidden>Terminer sans reconnecter</button>
 </div></header>
 <main>
@@ -85,11 +91,14 @@ pre{overflow:auto;max-height:240px;background:#f6efec;padding:12px;border-radius
       <button id="hr">Lancer le pouls</button>
       <button id="bp">Mesurer la tension</button>
       <button id="steps">Lire les pas</button>
+      <button id="text">Envoyer un message d'essai</button>
+      <button id="sport">Lire mes séances run</button>
       <button id="clock">Régler l'heure</button>
     </div>
     <p id="ctlMsg" role="status"></p>
     <p id="bpOut" class="res" hidden></p>
     <p id="stepOut" class="res" hidden></p>
+    <ul id="sportOut"></ul>
     <p class="fine">Tension estimée par un capteur optique, sans brassard : ne t'en sers pas pour ta santé ou un traitement.</p>
   </section>
   <h2>Séance en cours</h2>
@@ -97,14 +106,24 @@ pre{overflow:auto;max-height:240px;background:#f6efec;padding:12px;border-radius
   <svg id="chart" aria-label="Pouls pendant la séance"></svg>
   <h2>Séances enregistrées</h2>
   <ul id="list"></ul>
+  <h2>Sommeil</h2>
+  <label for="night">Nuit à lire</label>
+  <div class="act"><select id="night"></select><button id="sleep" disabled>Lire mon sommeil</button></div>
+  <p id="sleepMsg" role="status"></p>
+  <ul id="nights"></ul>
+  <p class="fine">Garde la montre au poignet la nuit, sans le téléphone, puis lis la nuit après le réveil. Le sommeil est déduit de tes mouvements : barre haute, très calme ; moyenne, calme ; basse, agité. Rester allongé sans bouger peut compter comme du sommeil.</p>
   <details><summary>Réglages</summary>
     <div class="set">
       <div><label for="age-in">Ton âge, pour estimer les zones d'effort</label><input id="age-in" type="number" inputmode="numeric" min="10" max="100"></div>
       <div><label for="limit">Alerte si le pouls dépasse (battements/min)</label><input id="limit" type="number" inputmode="numeric" min="80" max="220"></div>
       <label class="check"><input id="gps" type="checkbox"> Mesurer la distance et l'allure par GPS</label>
       <label class="check"><input id="sound" type="checkbox"> Ajouter un bip à la vibration d'alerte</label>
+      <label class="check"><input id="wrist" type="checkbox"> Piloter la séance avec les boutons de la montre</label>
     </div>
     <p class="fine">Zones calculées avec un pouls maximal estimé à 220 moins l'âge : c'est une moyenne, ton maximum réel peut être différent. Seule la distance est enregistrée, pas ton parcours.</p>
+  </details>
+  <details><summary>Boutons de la montre</summary>
+    <p>Sur la montre, ouvre le menu musique par un appui long. Lecture/pause démarre la séance, puis la met en pause ou la reprend. Suivant marque un tour, comme le bouton du menu image. Pour terminer, utilise le téléphone.</p>
   </details>
   <details id="explore"><summary>Explorer les autres mesures</summary>
     <p>Touche le nom de la mesure, lance-la sur la montre, puis note le chiffre affiché. Cette partie n'envoie aucune commande à la montre.</p>
@@ -128,10 +147,12 @@ for (const r of runs) if (!r.end) {
   if (!run && Date.now() - t < 600000) run = r; else r.end = t;
 }
 const SKEY = 'pouls-jogging-reglages';
-let conf = { age: '', limit: '', gps: true, sound: true };
+let conf = { age: '', limit: '', gps: true, sound: true, wrist: true };
 try { Object.assign(conf, JSON.parse(localStorage.getItem(SKEY))); } catch (e) {}
 let saved = 0;
 
+// Durée sans les pauses.
+const elapsed = (r, now) => (r.end || r.paused || now) - r.start - (r.off || 0);
 function save() {
   try { localStorage.setItem(KEY, JSON.stringify(runs)); }
   catch (e) { say("Enregistrement impossible : l'espace du navigateur est plein ou bloqué."); }
@@ -154,15 +175,21 @@ function write(at, text) {
   showLog();
 }
 function showLog() { if ($('explore').open) $('log').textContent = log.slice().reverse().join('\n') || 'Aucun message'; }
+let part = null, history = false;
 function receive(channel, b, at) {
   write(at, channel + ' ' + [...b].map(x => x.toString(16).padStart(2, '0')).join(' '));
+  // Historique (24) : une réponse arrive en plusieurs morceaux, la longueur est dans le 2e octet.
+  if (history && channel === 'fff1') {
+    if (part) part.push(...b); else if (b[0] === 0x24) part = [...b];
+    if (part) { if (part.length < part[1] + 3) return; b = new Uint8Array(part); part = null; }
+  }
   if (waiting && channel === 'fff1' && waiting.codes.includes(b[0])) waiting.done(b);
   if (channel === 'fff1') follow(b, at);
   const v = channel === 'fff1' ? decode(b) : null;
   if (v === null) return;
-  last = [at, v];
-  if (run) { run.data.push([at, v, Math.round(run.dist || 0)]); if (at - saved > 15000) { saved = at; save(); } }
-  watchLimit(v, at);
+  last = [at, v]; tries = 0;
+  if (run && !run.paused) { run.data.push([at, v, Math.round(run.dist || 0)]); if (at - saved > 15000) { saved = at; save(); } }
+  if (!run || !run.paused) watchLimit(v, at);
   draw();
 }
 const onValue = e => { const v = e.target.value; receive(e.target.uuid.slice(4, 8), new Uint8Array(v.buffer, v.byteOffset, v.byteLength), Date.now()); };
@@ -191,7 +218,7 @@ async function connect() {
   catch (e) { if (e.name !== 'NotFoundError') say('Bluetooth refusé : ' + e.message); else say("Aucune montre choisie. Vérifie qu'elle est allumée et proche du téléphone."); return; }
   device.addEventListener('gattserverdisconnected', retry);
   setPhase('busy'); wanted = true;
-  try { await link(); setPhase('on'); }
+  try { await link(); if (run && tx) want = true; setPhase('on'); }
   catch (e) { wanted = false; device.removeEventListener('gattserverdisconnected', retry); if (device.gatt.connected) device.gatt.disconnect(); setPhase('off'); say('Connexion impossible : ' + e.message); }
 }
 let retrying = false;
@@ -208,10 +235,10 @@ async function retry() {
 // ---- Commandes de la montre (lues dans l'appli d'origine, CC Band 2.9.9) ----
 // 89 lit l'heure sans rien changer, réponse 29. C2 la règle, réponse 22 (réussi) ou 02 (refusé).
 // L'appli d'origine envoie aussi 88, qui efface les données de la montre : jamais utilisé ici.
-function ask(bytes, codes) {
+function ask(bytes, codes, ms = 4000) {
   return new Promise((ok, no) => {
     const end = () => { clearTimeout(timer); waiting = null; };
-    const timer = setTimeout(() => { end(); ok(null); }, 4000);
+    const timer = setTimeout(() => { end(); ok(null); }, ms);
     waiting = { codes, done: b => { end(); ok(b); } };
     write(Date.now(), 'envoi fff2 ' + bytes.map(x => x.toString(16).padStart(2, '0')).join(' '));
     const data = new Uint8Array(bytes);
@@ -231,6 +258,7 @@ const full = d => d.toLocaleString('fr-FR', { dateStyle: 'full', timeStyle: 'sho
 // Mesures : 93 lance ou arrête le pouls (80) ou la tension (40), réponse 33 (réussi) ou 13 (refusé).
 const HR = 0x80, BP = 0x40;
 let active = null, stopped = 0, sending = false, bpTimer = null;
+let want = false, tries = 0, lastTry = 0, quit = false; // pouls continu demandé depuis le téléphone
 const tell = m => { $('ctlMsg').textContent = m; };
 function setActive(k) {
   if (k === null) stopped = Date.now();
@@ -244,12 +272,15 @@ function showCtl() {
   // Pendant une séance, rien ne doit couper le pouls.
   $('hr').disabled = sending || !!(run && active === HR);
   $('bp').disabled = sending || !!(run && active !== BP);
-  $('steps').disabled = $('clock').disabled = sending;
+  $('sleep').disabled = sending || !!run || phase !== 'on' || !tx;
+  for (const id of ['steps', 'clock', 'text', 'sport']) $(id).disabled = sending;
 }
 // Suit ce que la montre annonce, que la mesure soit lancée du téléphone ou du poignet.
 function follow(b, at) {
+  if (b[0] === 0xf5 || b[0] === 0xf6) { wristButton(b, at); return; }
+  if (b[0] === 0xa2 && found && b.length >= 13) found.push(b);
   if (b[0] === 0x93 && b.length >= 8 && (b[2] === HR || b[2] === BP)) {
-    if (b[6] || b[7]) setActive(b[2]); else if (active === b[2] || active === null) setActive(null);
+    if (b[6] || b[7]) setActive(b[2]); else if (active === b[2] || active === null) { setActive(null); if (b[2] === HR && want && !sending) ended(); }
   }
   if (b[0] !== 0x99 || b[1] !== 6 || b.length < 8) return;
   if ((b[2] === HR || b[2] === BP) && active !== b[2] && !sending && at - stopped > 3000) setActive(b[2]);
@@ -262,6 +293,28 @@ function measureBytes(kind, on) {
   const v = new Array(17).fill(0); v[0] = kind; v[4] = v[5] = on ? 1 : 0;
   return [0x93, 0x11, ...v, v.reduce((a, x) => a ^ x, 0)];
 }
+// Mode du pouls dans l'appli d'origine : FF = détection dynamique (continue), 01 = détection unique.
+function modeBytes(continuous) {
+  const v = new Array(17).fill(0); v[0] = HR; v[4] = 2; v[6] = continuous ? 0xff : 1;
+  return [0x93, 0x11, ...v, v.reduce((a, x) => a ^ x, 0)];
+}
+// La montre a coupé le pouls d'elle-même : relance pendant une séance, sinon retour au mode unique.
+function ended() {
+  if (run) { revive(); return; }
+  want = false;
+  command('', async () => { await ask(modeBytes(false), [0x33, 0x13]); tell('La montre a arrêté la mesure du pouls.'); });
+}
+function revive() {
+  const now = Date.now();
+  if (!want || !run || sending || phase !== 'on' || now - lastTry < (tries < 5 ? 8000 : 60000)) return;
+  lastTry = now; tries++;
+  command(last && Date.now() - last[0] < 60000 ? 'Relance du pouls…' : 'Lancement du pouls…', async () => {
+    await ask(modeBytes(true), [0x33, 0x13]);
+    const r = await ask(measureBytes(HR, true), [0x33, 0x13]);
+    if (r && r[0] === 0x33) setActive(HR);
+    tell(tries >= 5 ? "Le pouls n'arrive plus : vérifie que la montre est bien serrée." : '');
+  });
+}
 // Une seule commande à la fois.
 async function command(text, job) {
   if (sending) return;
@@ -271,10 +324,14 @@ async function command(text, job) {
 }
 const measure = (kind, on) => command(on ? 'Lancement de la mesure…' : 'Arrêt de la mesure…', async () => {
   if (on && active && active !== kind) await ask(measureBytes(active, false), [0x33, 0x13]);
+  if (kind === HR && on) await ask(modeBytes(true), [0x33, 0x13]);
+  if (!on || kind === BP) want = false;
   const r = await ask(measureBytes(kind, on), [0x33, 0x13]);
+  if (kind === HR && !on) await ask(modeBytes(false), [0x33, 0x13]);
   if (!r) { tell("La montre n'a pas confirmé la commande. Regarde son écran."); return; }
   if (r[0] === 0x13) { tell('La montre a refusé la commande.'); return; }
   setActive(on ? kind : null);
+  if (on && kind === HR) { want = true; tries = 0; lastTry = Date.now(); }
   tell(!on ? 'Mesure arrêtée.' : kind === BP ? 'Mesure de la tension lancée : reste immobile, bras au repos.' : 'Pouls lancé : la valeur arrive en quelques secondes.');
   if (on && kind === BP) { clearTimeout(bpTimer); bpTimer = setTimeout(endBp, 90000); }
 });
@@ -282,6 +339,126 @@ const measure = (kind, on) => command(on ? 'Lancement de la mesure…' : 'Arrêt
 function endBp() { if (active !== BP) return; if (sending) { bpTimer = setTimeout(endBp, 2000); return; } measure(BP, false); }
 $('hr').onclick = () => measure(HR, active !== HR);
 $('bp').onclick = () => measure(BP, active !== BP);
+// Message affiché par la montre : A4 00 annonce, 01 titre, 02 texte, 03 fin. 17 octets par morceau, sans accents.
+const frame = (a, b, body) => { const v = new Array(17).fill(0); body.forEach((x, i) => v[i] = x); return [a, b, ...v, v.reduce((s, x) => s ^ x, 0)]; };
+const plain = s => [...s.normalize('NFD').replace(/[^\x20-\x7e]/g, '')].map(c => c.charCodeAt(0));
+async function sendText(title, text) {
+  const list = [frame(0xa4, 0, [1, 0])];
+  for (const [part, s] of [[1, plain(title)], [2, plain(text)]]) for (let i = 0; i < s.length; i += 17) list.push(frame(0xa4, part, s.slice(i, i + 17)));
+  list.push(frame(0xa4, 3, []));
+  let seen = 0;
+  for (const m of list) if (await ask(m, [0xa4], 600)) seen++;
+  return seen;
+}
+$('text').onclick = () => command('Envoi du message…', async () => {
+  const n = await sendText('Pouls jogging', '3.00 km 5:40/km 152 bpm');
+  tell('Message envoyé' + (n ? ', la montre a répondu' : ', sans réponse de la montre') + ". S'affiche-t-il sur son écran ?");
+});
+// A2 demande les séances de sport d'un jour : mode, date, durée, pas, calories.
+let found = null;
+$('sport').onclick = () => command('Lecture des séances des 3 derniers jours…', async () => {
+  found = []; let answers = 0;
+  try {
+    for (let i = 0; i < 3; i++) {
+      const d = new Date(); d.setDate(d.getDate() - i);
+      if (await ask(frame(0xa2, 0, [d.getFullYear() % 100, d.getMonth() + 1, d.getDate()]), [0xa2], 2500)) answers++;
+      await new Promise(r => setTimeout(r, 500)); // plusieurs séances peuvent suivre
+    }
+  } finally { const all = found; found = null; showSport(all); }
+  tell(!answers ? "La montre n'a pas répondu à cette demande." : $('sportOut').children.length ? '' : 'Aucune séance sur les 3 derniers jours.');
+});
+function showSport(all) {
+  $('sportOut').textContent = '';
+  for (const b of all) {
+    const ms = (b[6] << 8) + b[7], steps = (b[8] << 16) + (b[9] << 8) + b[10], kcal = (b[11] << 8) + b[12];
+    if (!ms && !steps && !kcal) continue;
+    const li = document.createElement('li');
+    li.textContent = pad(b[5]) + '/' + pad(b[4]) + '/' + (2000 + b[3]) + ' : durée ' + ms + ', ' + steps + ' pas, calories ' + kcal + ' (mode ' + b[2] + ', unités à vérifier)';
+    $('sportOut').append(li);
+  }
+}
+// ---- Sommeil : C4 demande 1 à 3 heures d'historique, réponse 24 en tranches de 10 minutes ----
+const NKEY = 'pouls-jogging-nuits', SLOT = 600000;
+let nights = [];
+try { nights = JSON.parse(localStorage.getItem(NKEY)) || []; } catch (e) {}
+function saveNights() { try { localStorage.setItem(NKEY, JSON.stringify(nights)); } catch (e) { say("Enregistrement impossible : l'espace du navigateur est plein ou bloqué."); } }
+const hm = t => new Date(t).toLocaleTimeString('fr-FR', { timeStyle: 'short' });
+const hours = n => Math.floor(n / 6) + ' h ' + pad(n % 6 * 10); // n tranches de 10 min
+// Mêmes seuils de mouvement que l'appli d'origine : 0 très calme, 1 calme, 2 agité.
+const level = move => move > 30 ? 2 : move > 10 ? 1 : 0;
+async function readHours(from, count) {
+  const v = [from.getDay() || 7, from.getHours(), count];
+  for (let i = 0; i < 2; i++) { // un second essai si la réponse est abîmée
+    part = null;
+    const b = await ask([0xc4, 3, ...v, v[0] ^ v[1] ^ v[2]], [0x24, 0x04]);
+    if (b && b[0] === 0x04) return [];
+    if (!b) continue;
+    const n = b[1];
+    if (b.length < n + 3 || b.slice(2, n + 2).reduce((a, x) => a ^ x, 0) !== b[n + 2]) continue;
+    const start = new Date(2000 + b[2], b[3] - 1, b[4], b[5]).getTime(), out = [];
+    if (start !== from.getTime()) continue;
+    for (let k = 0; k < Math.floor((n - 4) / 6); k++) {
+      const p = 6 + 6 * k, at = start + k * SLOT;
+      if (at + SLOT <= Date.now()) out.push([at, b[p] >> 6, ((b[p] & 63) << 8) + b[p + 1]]);
+    }
+    return out;
+  }
+  return null;
+}
+// La nuit va de 18 h à midi. On garde la plus longue période, coupée au-delà d'une heure d'éveil.
+async function readNight(back) {
+  const from = new Date(); from.setHours(18, 0, 0, 0); from.setDate(from.getDate() - 1 - back);
+  const end = new Date(from); end.setDate(end.getDate() + 1); end.setHours(12);
+  const all = []; let missed = 0;
+  for (const t = new Date(from); t < end && t.getTime() < Date.now(); t.setHours(t.getHours() + 3)) {
+    $('sleepMsg').textContent = 'Lecture de la nuit, à partir de ' + t.getHours() + ' h…';
+    const left = Math.max(1, Math.ceil((Date.now() - t) / 3600000));
+    const r = await readHours(new Date(t), Math.min(3, left));
+    if (r) all.push(...r); else if (++missed === 2 && !all.length) break; // la montre ne répond pas
+  }
+  const blocks = [];
+  for (const s of all) if (s[1] === 1) {
+    const k = blocks[blocks.length - 1];
+    if (k && s[0] - k[k.length - 1][0] <= SLOT * 7) k.push(s); else blocks.push([s]);
+  }
+  blocks.sort((a, b) => b.length - a.length);
+  return { day: end.getTime(), missed, slots: (blocks[0] || []).map(s => [s[0], level(s[2])]) };
+}
+$('sleep').onclick = () => command('', async () => {
+  const say2 = m => { $('sleepMsg').textContent = m; };
+  history = true;
+  try {
+    const n = await readNight(+$('night').value);
+    if (!n.slots.length) { say2(n.missed ? "La montre n'a pas répondu correctement. Réessaie sans mesure en cours." : 'Aucun sommeil enregistré pour cette nuit.'); return; }
+    nights = nights.filter(x => new Date(x.day).toDateString() !== new Date(n.day).toDateString()); nights.push(n);
+    nights.sort((a, b) => b.day - a.day); saveNights(); showNights();
+    say2(n.missed ? 'Nuit lue, mais une partie manque : tu peux relancer la lecture.' : 'Nuit lue et enregistrée dans ce navigateur.');
+  } catch (e) { say2('Lecture interrompue : ' + e.message); }
+  finally { history = false; part = null; }
+});
+function nightText(n) {
+  const c = [0, 0, 0]; for (const s of n.slots) c[s[1]]++;
+  return hours(n.slots.length) + ' de sommeil, de ' + hm(n.slots[0][0]) + ' à ' + hm(n.slots[n.slots.length - 1][0] + SLOT) + '. Très calme ' + hours(c[0]) + ', calme ' + hours(c[1]) + ', agité ' + hours(c[2]) + (n.missed ? '. Lecture incomplète' : '');
+}
+function showNights() {
+  const ul = $('nights'); ul.textContent = '';
+  for (const n of nights) {
+    const li = document.createElement('li'), p = document.createElement('p'), sm = document.createElement('small'), del = document.createElement('button');
+    p.textContent = 'Nuit du ' + new Date(n.day - 86400000).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long' }) + ' '; sm.textContent = nightText(n);
+    p.append(document.createElement('br'), sm);
+    del.textContent = 'Supprimer';
+    del.onclick = () => { if (del.dataset.sure) { nights.splice(nights.indexOf(n), 1); saveNights(); showNights(); } else { del.dataset.sure = 1; del.textContent = 'Confirmer'; setTimeout(() => { delete del.dataset.sure; del.textContent = 'Supprimer'; }, 4000); } };
+    const t0 = n.slots[0][0], w = (n.slots[n.slots.length - 1][0] - t0) / SLOT + 1;
+    li.append(p, del);
+    li.insertAdjacentHTML('beforeend', '<svg class="night" viewBox="0 0 ' + w + ' 3" preserveAspectRatio="none" aria-hidden="true">' + n.slots.map(s => '<rect x="' + (s[0] - t0) / SLOT + '" y="' + s[1] + '" width="1.02" height="' + (3 - s[1]) + '" fill="' + ['#7d2413', '#cf6f55', '#e0b9a8'][s[1]] + '"/>').join('') + '</svg>');
+    ul.append(li);
+  }
+}
+for (let i = 0; i < 6; i++) {
+  const o = document.createElement('option'), d = new Date(); d.setDate(d.getDate() - 1 - i);
+  o.value = i; o.textContent = (i ? 'Du ' : 'Dernière nuit, du ') + d.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric' }); $('night').append(o);
+}
+showNights();
 // C6 demande les totaux du jour, réponse 26 : pas, calories, distance sur 3 octets chacun.
 $('steps').onclick = () => command('Lecture des pas…', async () => {
   const b = await ask([0xc6, 1, 8, 8], [0x26, 0x06]);
@@ -328,7 +505,7 @@ function meters(a, b) {
   return Math.hypot(x, y) * 6371000;
 }
 function onPlace(p) {
-  if (!run) return;
+  if (!run || run.paused) return;
   const c = p.coords, q = { lat: c.latitude, lon: c.longitude, at: p.timestamp };
   if (c.accuracy > 30) return; // position trop imprécise
   // Lissage : sans lui, le tremblement du GPS ajoute de la distance, même à l'arrêt.
@@ -355,12 +532,42 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 
 function start() {
   try { audio = audio || new AudioContext(); audio.resume(); } catch (e) {}
-  say(''); run = { start: Date.now(), end: null, data: [] }; runs.unshift(run); save(); keepAwake(); gpsStart(); setPhase(phase); draw(); }
+  say(''); run = { start: Date.now(), end: null, data: [] }; runs.unshift(run); save(); keepAwake(); gpsStart(); setPhase(phase); draw(); $('lapOut').textContent = '';
+  if (tx) { want = true; quit = false; tries = 0; lastTry = 0; if (active !== HR) revive(); } // le pouls suit la séance
+}
+function togglePause() {
+  if (!run) return;
+  const now = Date.now();
+  if (run.paused) { run.off = (run.off || 0) + now - run.paused; run.paused = null; }
+  else run.paused = now;
+  anchor = null; smooth = null; trail = []; over = 0; // le trajet fait en pause ne compte pas
+  save(); setPhase(phase); tick();
+}
+function lap() {
+  if (!run || run.paused) return;
+  const now = Date.now(), ms = elapsed(run, now), d = run.dist || 0;
+  run.laps = run.laps || [];
+  const p = run.laps[run.laps.length - 1] || [0, 0, 0];
+  run.laps.push([now, ms, Math.round(d)]); save();
+  $('lapOut').textContent = 'Tour ' + run.laps.length + ' : ' + dur(ms - p[1]) + (run.dist === undefined ? '' : ', ' + ((d - p[2]) / 1000).toFixed(2).replace('.', ',') + ' km');
+}
+// Boutons du poignet : F6 (musique) 1 = lecture/pause, 3 = suivant ; F5 = photo.
+let pressed = 0;
+function wristButton(b, at) {
+  const key = b[0] === 0xf6 && b[1] === 1 ? b[2] : b[0] === 0xf5 ? 3 : 0;
+  if (!conf.wrist || phase !== 'on' || (key !== 1 && key !== 3) || at - pressed < 700) return;
+  if (key === 3 && (!run || run.paused)) return;
+  pressed = at;
+  if (key === 3) lap(); else if (run) togglePause(); else start();
+  if (navigator.vibrate) navigator.vibrate(key === 3 ? [80, 80, 80] : 200);
+}
 function stop() {
+  if (run.paused) togglePause();
   run.end = Date.now(); gpsStop(); over = 0;
   if (!run.data.length) { runs.splice(runs.indexOf(run), 1); say("Séance non enregistrée : aucune valeur reçue. Lance la mesure du pouls sur la montre."); }
   run = null; save(); if (lock) { lock.release(); lock = null; }
   setPhase(phase); list(); draw();
+  quit = want; tick(); // séance finie : on coupe le pouls pour ménager la batterie
 }
 function setPhase(p) {
   phase = p;
@@ -369,6 +576,7 @@ function setPhase(p) {
   if (p !== 'on') setActive(null); else showCtl();
   $('mainText').textContent = p === 'busy' ? 'Connexion…' : p === 'off' ? (run ? 'Reconnecter la montre' : 'Connecter la montre') : run ? 'Maintenir pour terminer' : 'Démarrer la séance';
   $('end').hidden = !(run && p === 'off');
+  $('pair').hidden = !run; $('pause').textContent = run && run.paused ? 'Reprendre' : 'Mettre en pause'; $('lap').disabled = !!(run && run.paused);
 }
 // Terminer demande un appui long : un contact dans la poche ou la main ne coupe pas la séance.
 let holdT = null, held = false;
@@ -383,17 +591,20 @@ $('main').onclick = e => {
   if (phase === 'off') { try { audio = audio || new AudioContext(); audio.resume(); } catch (x) {} connect(); } else start();
 };
 $('end').onclick = () => stop();
+$('pause').onclick = togglePause; $('lap').onclick = lap;
 
 // ---- Affichage ----
 function tick() {
   const now = Date.now(), old = !last || now - last[0] > 5000;
+  if (want && run && (!last || now - last[0] > 12000)) revive();
+  if (quit && !run && !sending && phase === 'on') { quit = false; measure(HR, false); }
   $('bpm').textContent = last ? last[1] : '--';
   $('bpm').className = last && old ? 'old' : '';
   $('age').textContent = last && old ? 'dernière valeur il y a ' + dur(now - last[0]) : 'battements par minute';
-  $('time').textContent = run ? dur(now - run.start) : '0:00';
+  $('time').textContent = run ? dur(elapsed(run, now)) : '0:00';
   const fresh = last && !old, lim = +conf.limit, high = fresh && lim >= 80 && last[1] > lim;
   $('zone').className = high ? 'high' : '';
-  $('zone').textContent = high ? 'Au-dessus de ' + lim + ' : ralentis' : fresh ? zone(last[1]) : '';
+  $('zone').textContent = high ? 'Au-dessus de ' + lim + ' : ralentis' : run && run.paused ? 'Séance en pause' : fresh ? zone(last[1]) : '';
   $('dist').textContent = run && run.dist !== undefined ? (run.dist / 1000).toFixed(2).replace('.', ',') : '--';
   const a = trail[0], z = trail[trail.length - 1];
   $('pace').textContent = run && a && now - z[0] < 15000 ? pace(z[1] - a[1], z[0] - a[0]) : '--';
@@ -419,7 +630,7 @@ function draw() {
   svg.innerHTML = out;
 }
 function csv(r) {
-  return '\ufeffDate;Heure;Pouls;Distance_m\r\n' + r.data.map(p => { const t = new Date(p[0]); return t.getFullYear() + '-' + pad(t.getMonth() + 1) + '-' + pad(t.getDate()) + ';' + t.toLocaleTimeString('fr-FR') + ';' + p[1] + ';' + (r.dist === undefined ? '' : p[2]); }).join('\r\n') + '\r\n';
+  return '\ufeffDate;Heure;Pouls;Distance_m;Tour\r\n' + r.data.map(p => { const t = new Date(p[0]); return t.getFullYear() + '-' + pad(t.getMonth() + 1) + '-' + pad(t.getDate()) + ';' + t.toLocaleTimeString('fr-FR') + ';' + p[1] + ';' + (r.dist === undefined ? '' : p[2]) + ';' + (1 + (r.laps || []).filter(l => l[0] <= p[0]).length); }).join('\r\n') + '\r\n';
 }
 function exportRun(r) {
   const t = new Date(r.start), a = document.createElement('a');
@@ -434,7 +645,7 @@ function list() {
   for (const r of done) {
     const s = stats(r.data), li = document.createElement('li'), p = document.createElement('p'), sm = document.createElement('small'), act = document.createElement('div');
     p.textContent = new Date(r.start).toLocaleString('fr-FR', { dateStyle: 'medium', timeStyle: 'short' }) + ' ';
-    sm.textContent = dur(r.end - r.start) + (r.dist ? ', ' + (r.dist / 1000).toFixed(2).replace('.', ',') + ' km en ' + pace(r.dist, r.end - r.start) + ' min/km' : '') + (s ? ', moyenne ' + s.avg + ', de ' + s.lo + ' à ' + s.hi : ', aucune valeur');
+    sm.textContent = dur(elapsed(r)) + (r.dist ? ', ' + (r.dist / 1000).toFixed(2).replace('.', ',') + ' km en ' + pace(r.dist, elapsed(r)) + ' min/km' : '') + (r.laps && r.laps.length ? ', ' + (r.laps.length + 1) + ' tours' : '') + (s ? ', moyenne ' + s.avg + ', de ' + s.lo + ' à ' + s.hi : ', aucune valeur');
     p.append(document.createElement('br'), sm);
     act.className = 'act';
     const ex = document.createElement('button'); ex.textContent = 'Exporter'; ex.onclick = () => exportRun(r);
@@ -448,9 +659,9 @@ for (const n of ['Pouls', 'Tension', 'Oxygène', 'Mode sport', 'Pas', 'Sommeil',
 }
 $('seen').onsubmit = e => { e.preventDefault(); const v = $('note').value.trim(); if (v) write(Date.now(), '=== affiché : ' + v); $('note').value = ''; };
 $('explore').ontoggle = showLog;
-$('age-in').value = conf.age; $('limit').value = conf.limit; $('gps').checked = conf.gps; $('sound').checked = conf.sound;
-for (const id of ['age-in', 'limit', 'gps', 'sound']) $(id).oninput = () => {
-  conf = { age: $('age-in').value, limit: $('limit').value, gps: $('gps').checked, sound: $('sound').checked };
+$('age-in').value = conf.age; $('limit').value = conf.limit; $('gps').checked = conf.gps; $('sound').checked = conf.sound; $('wrist').checked = conf.wrist;
+for (const id of ['age-in', 'limit', 'gps', 'sound', 'wrist']) $(id).oninput = () => {
+  conf = { age: $('age-in').value, limit: $('limit').value, gps: $('gps').checked, sound: $('sound').checked, wrist: $('wrist').checked };
   try { localStorage.setItem(SKEY, JSON.stringify(conf)); } catch (e) {}
   if (!conf.gps) gpsStop(); else if (run) gpsStart();
   tick();
