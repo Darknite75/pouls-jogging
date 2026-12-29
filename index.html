@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#a8361f">
+<meta name="robots" content="noindex">
+<title>Pouls jogging</title>
+<style>
+:root{color-scheme:light;--track:#a8361f;--deep:#7d2413;--ink:#241310;--line:#fff}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:#fff;color:var(--ink);font:16px/1.5 system-ui,Roboto,"Segoe UI",sans-serif}
+header{background:var(--track);color:#fff;padding:16px 20px 24px}
+main{padding:20px;max-width:720px;margin:auto}
+header>div{max-width:680px;margin:auto}
+.top{display:flex;justify-content:space-between;gap:12px;font-size:15px}
+#bpm{font-size:clamp(120px,42vw,220px);font-weight:800;line-height:.95;letter-spacing:-.04em;font-variant-numeric:tabular-nums;margin:14px 0 0}
+#bpm.old{opacity:.55}
+#age{margin:0 0 16px;font-size:18px}
+.lanes{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border-block:3px solid var(--line)}
+.lanes div{padding:10px 4px 10px 10px;border-left:3px solid var(--line)}
+.lanes div:first-child{border-left:0;padding-left:0}
+.lanes b{display:block;font-size:26px;line-height:1.15;font-variant-numeric:tabular-nums}
+.lanes span{font-size:14px}
+button{font:inherit;font-weight:650;min-height:48px;padding:10px 18px;border-radius:8px;border:2px solid var(--track);background:#fff;color:var(--track);cursor:pointer}
+#main{width:100%;min-height:64px;margin-top:20px;font-size:20px;background:#fff;color:var(--deep);border-color:#fff}
+button:disabled{opacity:.6}
+button:focus-visible,summary:focus-visible,input:focus-visible{outline:3px solid #1b6fd1;outline-offset:3px}
+h2{font-size:22px;line-height:1.2;margin:28px 0 10px}
+main h2:first-child{margin-top:4px}
+svg{display:block;width:100%;height:220px}
+svg text{font-size:13px;fill:#6a5650}
+ul{list-style:none;margin:0;padding:0}
+li{border-top:1px solid #e3d5d0;padding:12px 0;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 12px;align-items:center}
+li p{margin:0}
+li small{font-size:14px;color:#6a5650}
+.act{display:flex;gap:8px}
+.act button{min-height:44px;padding:8px 12px}
+.marks{display:flex;flex-wrap:wrap;gap:8px}
+form{margin:16px 0}
+label{display:block;margin-bottom:6px}
+input{font:inherit;flex:1;min-height:44px;padding:8px 12px;border:2px solid #b89f97;border-radius:8px;background:#fff;color:inherit}
+summary{min-height:44px;padding:10px 0;font-weight:650;cursor:pointer}
+pre{overflow:auto;max-height:240px;background:#f6efec;padding:12px;border-radius:8px;font-size:13px}
+#msg:not(:empty){background:#fff3c9;padding:12px;border-radius:8px;margin:0 0 16px}
+.fine{font-size:14px;color:#6a5650}
+</style>
+</head>
+<body>
+<header><div>
+  <div class="top"><span id="state" role="status">Montre non connectée</span><span id="bat"></span></div>
+  <p id="bpm">--</p>
+  <p id="age">battements par minute</p>
+  <div class="lanes">
+    <div><b id="time">0:00</b><span>Durée</span></div>
+    <div><b id="avg">--</b><span>Moyenne</span></div>
+    <div><b id="min">--</b><span>Min</span></div>
+    <div><b id="max">--</b><span>Max</span></div>
+  </div>
+  <button id="main">Connecter la montre</button>
+</div></header>
+<main>
+  <p id="msg" role="alert"></p>
+  <h2>Séance en cours</h2>
+  <svg id="chart" aria-label="Pouls pendant la séance"></svg>
+  <h2>Séances enregistrées</h2>
+  <ul id="list"></ul>
+  <details><summary>Explorer les autres mesures</summary>
+    <p>Touche le nom de la mesure, lance-la sur la montre, puis note le chiffre affiché. Aucune commande n'est envoyée à la montre.</p>
+    <div class="marks" id="marks"></div>
+    <form id="seen"><label for="note">Chiffre affiché par la montre</label><div class="act"><input id="note" autocomplete="off" placeholder="12/8, 98 %, 3450 pas"><button>Noter</button></div></form>
+    <button id="copy">Copier les messages</button>
+    <pre id="log">Aucun message</pre>
+  </details>
+  <p class="fine">Les mesures restent dans ce navigateur, rien n'est envoyé en ligne. Valeurs indicatives, sans usage médical : en cas de malaise, arrête-toi.</p>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const KEY = 'pouls-jogging-v1';
+const GAP = 10000; // au-delà de 10 s sans valeur, la courbe est coupée
+let device = null, phase = 'off', last = null, run = null, log = [], lock = null, wanted = false;
+let runs = [];
+try { runs = JSON.parse(localStorage.getItem(KEY)) || []; } catch (e) {}
+// Séance interrompue (page fermée ou rechargée) : elle est gardée telle quelle.
+for (const r of runs) if (!r.end) r.end = r.data.length ? r.data[r.data.length - 1][0] : r.start;
+
+function save() {
+  try { localStorage.setItem(KEY, JSON.stringify(runs)); }
+  catch (e) { say("Enregistrement impossible : l'espace du navigateur est plein ou bloqué."); }
+}
+function say(t) { $('msg').textContent = t; }
+const pad = n => String(n).padStart(2, '0');
+function dur(ms) { const s = Math.max(0, Math.floor(ms / 1000)), h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60; return (h ? h + ':' + pad(m) : m) + ':' + pad(s % 60); }
+function stats(d) {
+  if (!d.length) return null;
+  let sum = 0, lo = 999, hi = 0;
+  for (const p of d) { sum += p[1]; lo = Math.min(lo, p[1]); hi = Math.max(hi, p[1]); }
+  return { avg: Math.round(sum / d.length), lo, hi };
+}
+
+// ---- Montre : écoute seule, aucune commande n'est envoyée ----
+function decode(b) { return b.length >= 8 && b[0] === 0x99 && b[1] === 0x06 && b[7] >= 30 && b[7] <= 220 ? b[7] : null; }
+function write(at, text) {
+  log.push(new Date(at).toLocaleTimeString('fr-FR') + ' ' + text);
+  if (log.length > 1000) log.shift();
+  $('log').textContent = log.slice().reverse().join('\n');
+}
+function receive(channel, b, at) {
+  write(at, channel + ' ' + [...b].map(x => x.toString(16).padStart(2, '0')).join(' '));
+  const v = channel === 'fff1' ? decode(b) : null;
+  if (v === null) return;
+  last = [at, v];
+  if (run) { run.data.push([at, v]); if (run.data.length % 5 === 0) save(); }
+  draw();
+}
+const onValue = e => { const v = e.target.value; receive(e.target.uuid.slice(4, 8), new Uint8Array(v.buffer, v.byteOffset, v.byteLength), Date.now()); };
+const onBattery = e => showBattery(e.target.value.getUint8(0));
+function showBattery(n) { $('bat').textContent = 'Batterie ' + n + ' %'; }
+
+async function link() {
+  const server = await device.gatt.connect();
+  const svc = await server.getPrimaryService(0xfff0);
+  const pulse = await svc.getCharacteristic(0xfff1);
+  pulse.addEventListener('characteristicvaluechanged', onValue);
+  await pulse.startNotifications();
+  try { const c = await svc.getCharacteristic(0xfff3); c.addEventListener('characteristicvaluechanged', onValue); await c.startNotifications(); } catch (e) {}
+  try { const c = await (await server.getPrimaryService(0xfee7)).getCharacteristic(0xfec8); c.addEventListener('characteristicvaluechanged', onValue); await c.startNotifications(); } catch (e) {}
+  try {
+    const c = await (await server.getPrimaryService(0x180f)).getCharacteristic(0x2a19);
+    showBattery((await c.readValue()).getUint8(0));
+    c.addEventListener('characteristicvaluechanged', onBattery); await c.startNotifications();
+  } catch (e) {}
+}
+async function connect() {
+  say('');
+  if (!navigator.bluetooth) { say("Le Bluetooth n'est pas disponible ici. Ouvre cette page dans Chrome sur Android, à une adresse qui commence par https."); return; }
+  try { device = await navigator.bluetooth.requestDevice({ filters: [{ namePrefix: 'CC Band' }], optionalServices: [0xfff0, 0x180f, 0xfee7] }); }
+  catch (e) { if (e.name !== 'NotFoundError') say('Bluetooth refusé : ' + e.message); else say("Aucune montre choisie. Vérifie qu'elle est allumée et proche du téléphone."); return; }
+  device.addEventListener('gattserverdisconnected', retry);
+  setPhase('busy'); wanted = true;
+  try { await link(); setPhase('on'); }
+  catch (e) { wanted = false; device.removeEventListener('gattserverdisconnected', retry); if (device.gatt.connected) device.gatt.disconnect(); setPhase('off'); say('Connexion impossible : ' + e.message); }
+}
+let retrying = false;
+async function retry() {
+  if (!wanted || retrying) return;
+  retrying = true; setPhase('lost');
+  while (wanted) {
+    await new Promise(r => setTimeout(r, 2000));
+    try { await link(); setPhase('on'); break; } catch (e) {}
+  }
+  retrying = false;
+}
+
+// ---- Écran allumé pendant la séance ----
+async function keepAwake() { try { if (run && document.visibilityState === 'visible') lock = await navigator.wakeLock.request('screen'); } catch (e) {} }
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') save(); else keepAwake(); });
+
+function start() { run = { start: Date.now(), end: null, data: [] }; runs.unshift(run); save(); keepAwake(); setPhase(phase); draw(); }
+function stop() {
+  run.end = Date.now();
+  if (!run.data.length) { runs.splice(runs.indexOf(run), 1); say("Séance non enregistrée : aucune valeur reçue. Lance la mesure du pouls sur la montre."); }
+  run = null; save(); if (lock) { lock.release(); lock = null; }
+  setPhase(phase); list(); draw();
+}
+function setPhase(p) {
+  phase = p;
+  $('state').textContent = { off: 'Montre non connectée', busy: 'Connexion…', on: 'Montre connectée', lost: 'Connexion perdue, nouvel essai…' }[p];
+  $('main').disabled = p === 'busy';
+  $('main').textContent = run ? 'Terminer la séance' : p === 'off' ? 'Connecter la montre' : p === 'busy' ? 'Connexion…' : 'Démarrer la séance';
+}
+$('main').onclick = () => run ? stop() : phase === 'off' ? connect() : start();
+
+// ---- Affichage ----
+function tick() {
+  const now = Date.now(), old = !last || now - last[0] > 5000;
+  $('bpm').textContent = last ? last[1] : '--';
+  $('bpm').className = last && old ? 'old' : '';
+  $('age').textContent = last && old ? 'dernière valeur il y a ' + dur(now - last[0]) : 'battements par minute';
+  $('time').textContent = run ? dur(now - run.start) : '0:00';
+}
+function draw() {
+  tick();
+  const d = run ? run.data : [], s = stats(d);
+  $('avg').textContent = s ? s.avg : '--'; $('min').textContent = s ? s.lo : '--'; $('max').textContent = s ? s.hi : '--';
+  const svg = $('chart'), W = svg.clientWidth, H = 220;
+  svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
+  if (d.length < 2) { svg.innerHTML = '<text x="0" y="24">' + (run ? 'En attente du pouls : lance la mesure sur la montre.' : 'La courbe apparaît quand une séance est démarrée.') + '</text>'; return; }
+  const lo = Math.floor(s.lo / 10) * 10, hi = Math.floor(s.hi / 10) * 10 + 10, t0 = d[0][0], t1 = d[d.length - 1][0];
+  const x = t => 34 + (t - t0) / (t1 - t0 || 1) * (W - 44), y = v => H - 26 - (v - lo) / (hi - lo) * (H - 40);
+  const step = hi - lo > 60 ? 20 : 10; let out = '';
+  for (let v = lo; v <= hi; v += step) out += '<path d="M34 ' + y(v) + 'H' + W + '" stroke="#e3d5d0"/><text x="0" y="' + (y(v) + 4) + '">' + v + '</text>';
+  let path = '';
+  d.forEach((p, i) => { path += (i && p[0] - d[i - 1][0] <= GAP ? 'L' : 'M') + x(p[0]).toFixed(1) + ' ' + y(p[1]).toFixed(1); });
+  out += '<path d="' + path + '" fill="none" stroke="#a8361f" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>';
+  out += '<text x="34" y="' + (H - 4) + '">0:00</text><text x="' + W + '" y="' + (H - 4) + '" text-anchor="end">' + dur(t1 - t0) + '</text>';
+  svg.innerHTML = out;
+}
+function csv(r) {
+  return '\ufeffDate;Heure;Pouls\r\n' + r.data.map(p => { const t = new Date(p[0]); return t.getFullYear() + '-' + pad(t.getMonth() + 1) + '-' + pad(t.getDate()) + ';' + t.toLocaleTimeString('fr-FR') + ';' + p[1]; }).join('\r\n') + '\r\n';
+}
+function exportRun(r) {
+  const t = new Date(r.start), a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([csv(r)], { type: 'text/csv' }));
+  a.download = 'pouls-' + t.getFullYear() + '-' + pad(t.getMonth() + 1) + '-' + pad(t.getDate()) + '-' + pad(t.getHours()) + 'h' + pad(t.getMinutes()) + '.csv';
+  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+function list() {
+  const ul = $('list'); ul.textContent = '';
+  const done = runs.filter(r => r !== run);
+  if (!done.length) { const li = document.createElement('li'); li.textContent = "Aucune séance pour l'instant."; ul.append(li); return; }
+  for (const r of done) {
+    const s = stats(r.data), li = document.createElement('li'), p = document.createElement('p'), sm = document.createElement('small'), act = document.createElement('div');
+    p.textContent = new Date(r.start).toLocaleString('fr-FR', { dateStyle: 'medium', timeStyle: 'short' }) + ' ';
+    sm.textContent = dur(r.end - r.start) + (s ? ', moyenne ' + s.avg + ', de ' + s.lo + ' à ' + s.hi : ', aucune valeur');
+    p.append(document.createElement('br'), sm);
+    act.className = 'act';
+    const ex = document.createElement('button'); ex.textContent = 'Exporter'; ex.onclick = () => exportRun(r);
+    const del = document.createElement('button'); del.textContent = 'Supprimer';
+    del.onclick = () => { if (del.dataset.sure) { runs.splice(runs.indexOf(r), 1); save(); list(); } else { del.dataset.sure = 1; del.textContent = 'Confirmer'; setTimeout(() => { delete del.dataset.sure; del.textContent = 'Supprimer'; }, 4000); } };
+    act.append(ex, del); li.append(p, act); ul.append(li);
+  }
+}
+for (const n of ['Pouls', 'Tension', 'Oxygène', 'Mode sport', 'Pas', 'Sommeil', 'Autre']) {
+  const b = document.createElement('button'); b.textContent = n; b.onclick = () => write(Date.now(), '--- ' + n + ' ---'); $('marks').append(b);
+}
+$('seen').onsubmit = e => { e.preventDefault(); const v = $('note').value.trim(); if (v) write(Date.now(), '=== affiché : ' + v); $('note').value = ''; };
+$('copy').onclick = async () => { try { await navigator.clipboard.writeText(log.join('\n')); $('copy').textContent = 'Copié'; } catch (e) { $('copy').textContent = 'Copie impossible'; } setTimeout(() => $('copy').textContent = 'Copier les messages', 2000); };
+addEventListener('resize', draw);
+setInterval(tick, 1000);
+list(); draw();
+if (!navigator.bluetooth) say("Le Bluetooth n'est pas disponible ici. Ouvre cette page dans Chrome sur Android, à une adresse qui commence par https.");
+</script>
+</body>
+</html>
