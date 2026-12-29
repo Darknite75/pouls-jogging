@@ -32,7 +32,7 @@ button{font:inherit;font-weight:650;min-height:48px;padding:10px 18px;border-rad
 #main span{position:relative}
 #main.hold::before{content:"";position:absolute;inset:0;background:#f0b9ac;transform-origin:left;animation:fill 1.2s linear}
 @keyframes fill{from{transform:scaleX(0)}}
-#end,.pair button{width:100%;margin-top:10px;background:transparent;color:#fff;border-color:#fff}
+#end,#see,.pair button{width:100%;margin-top:10px;background:transparent;color:#fff;border-color:#fff}
 .pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
 #lapOut:empty{display:none}
 #lapOut{margin:12px 0 0}
@@ -61,6 +61,13 @@ summary{min-height:44px;padding:10px 0;font-weight:650;cursor:pointer}
 pre{overflow:auto;max-height:240px;background:#f6efec;padding:12px;border-radius:8px;font-size:13px}
 #msg:not(:empty){background:#fff3c9;padding:12px;border-radius:8px;margin:0 0 16px}
 .res{font-size:20px;font-weight:650;margin:8px 0}
+#list .act{grid-column:1/-1;flex-wrap:wrap}
+.more{grid-column:1/-1}
+.more svg{height:auto;max-height:420px;margin:8px 0}
+.scale{display:flex;align-items:center;gap:8px;font-size:14px}
+.scale i{flex:none;width:80px;height:10px;border-radius:5px;background:linear-gradient(90deg,rgb(236,160,120),rgb(90,16,20))}
+table{width:100%;border-collapse:collapse;margin:8px 0 12px;font-variant-numeric:tabular-nums}
+th,td{text-align:left;padding:6px 8px 6px 0;border-bottom:1px solid #e3d5d0}
 .days{display:flex;flex-wrap:wrap;gap:4px 14px}
 fieldset{border:0;border-top:1px solid #e3d5d0;margin:0;padding:12px 0}
 legend{float:left;width:100%;font-weight:650}
@@ -73,7 +80,7 @@ legend+*{clear:both}
 </head>
 <body>
 <header><div>
-  <div class="name"><strong>Pouls jogging</strong><strong class="ver">Version 2.6</strong></div>
+  <div class="name"><strong>Pouls jogging</strong><strong class="ver">Version 2.7</strong></div>
   <div class="top"><span id="state" role="status">Montre non connectée</span><span id="bat"></span></div>
   <p id="batMsg" role="alert"></p>
   <p id="bpm">--</p>
@@ -86,6 +93,7 @@ legend+*{clear:both}
     <div><b id="avg">--</b><span>Pouls moyen</span></div>
   </div>
   <button id="main"><span id="mainText">Connecter la montre</span></button>
+  <button id="see" hidden>Voir mon pouls</button>
   <div class="pair" id="pair" hidden><button id="pause">Mettre en pause</button><button id="lap">Marquer un tour</button></div>
   <p id="lapOut" role="status"></p>
   <button id="end" hidden>Terminer sans reconnecter</button>
@@ -143,10 +151,11 @@ legend+*{clear:both}
       <div><label for="limit">Alerte si le pouls dépasse (battements/min)</label><input id="limit" type="number" inputmode="numeric" min="80" max="220"></div>
       <div><label for="batt">Alerte quand la batterie de la montre descend à (%, 0 pour désactiver)</label><input id="batt" type="number" inputmode="numeric" min="0" max="90"></div>
       <label class="check"><input id="gps" type="checkbox"> Mesurer la distance et l'allure par GPS</label>
+      <label class="check"><input id="track" type="checkbox"> Enregistrer le tracé de mon parcours</label>
       <label class="check"><input id="sound" type="checkbox"> Ajouter un bip aux vibrations d'alerte</label>
       <label class="check"><input id="wrist" type="checkbox"> Piloter la séance avec les boutons de la montre</label>
     </div>
-    <p class="fine">Zones calculées avec un pouls maximal estimé à 220 moins l'âge : c'est une moyenne, ton maximum réel peut être différent. Seule la distance est enregistrée, pas ton parcours.</p>
+    <p class="fine">Zones calculées avec un pouls maximal estimé à 220 moins l'âge : c'est une moyenne, ton maximum réel peut être différent. Le tracé reste dans ce navigateur : il ne sort du téléphone que si tu exportes le fichier GPX. Attention, il montre où tu commences et finis ta course, donc peut-être ton adresse.</p>
   </details>
   <details><summary>Boutons de la montre</summary>
     <p>Sur la montre, ouvre le menu musique par un appui long. Lecture/pause démarre la séance, puis la met en pause ou la reprend. Suivant marque un tour, comme le bouton du menu image. Pour terminer, utilise le téléphone.</p>
@@ -169,11 +178,11 @@ let runs = [];
 try { runs = JSON.parse(localStorage.getItem(KEY)) || []; } catch (e) {}
 // Page rechargée en pleine course : la séance reprend si sa dernière valeur a moins de 10 minutes.
 for (const r of runs) if (!r.end) {
-  const t = r.data.length ? r.data[r.data.length - 1][0] : r.start;
+  const t = Math.max(r.start, ...[r.data, r.path || []].map(l => l.length ? l[l.length - 1][0] : 0));
   if (!run && Date.now() - t < 600000) run = r; else r.end = t;
 }
 const SKEY = 'pouls-jogging-reglages';
-let conf = { age: '', limit: '', gps: true, sound: true, wrist: true, batt: 25 };
+let conf = { age: '', limit: '', gps: true, sound: true, wrist: true, batt: 25, track: true };
 try { Object.assign(conf, JSON.parse(localStorage.getItem(SKEY))); } catch (e) {}
 let saved = 0;
 
@@ -317,6 +326,7 @@ function setActive(k) {
 }
 function showCtl() {
   $('ctl').hidden = phase !== 'on' || !tx;
+  $('see').hidden = phase !== 'on' || !tx || !!run; $('see').disabled = sending; $('see').textContent = active === HR ? 'Arrêter le pouls' : 'Voir mon pouls';
   $('hr').textContent = active === HR ? 'Arrêter le pouls' : 'Lancer le pouls';
   $('bp').textContent = active === BP ? 'Arrêter la tension' : 'Mesurer la tension';
   // Pendant une séance, rien ne doit couper le pouls.
@@ -388,7 +398,7 @@ const measure = (kind, on) => command(on ? 'Lancement de la mesure…' : 'Arrêt
 });
 // Tension : arrêt automatique après 90 s, pour ménager la batterie.
 function endBp() { if (active !== BP) return; if (sending) { bpTimer = setTimeout(endBp, 2000); return; } measure(BP, false); }
-$('hr').onclick = () => measure(HR, active !== HR);
+$('see').onclick = $('hr').onclick = () => measure(HR, active !== HR);
 $('bp').onclick = () => measure(BP, active !== BP);
 // Message affiché par la montre : A4 00 annonce, 01 titre, 02 texte, 03 fin. 17 octets par morceau, sans accents.
 const frame = (a, b, body) => { const v = new Array(17).fill(0); body.forEach((x, i) => v[i] = x); return [a, b, ...v, v.reduce((s, x) => s ^ x, 0)]; };
@@ -639,13 +649,26 @@ function onPlace(p) {
   // Lissage : sans lui, le tremblement du GPS ajoute de la distance, même à l'arrêt.
   if (smooth && q.at - smooth.at < 10000) { q.lat = smooth.lat + .25 * (q.lat - smooth.lat); q.lon = smooth.lon + .25 * (q.lon - smooth.lon); }
   smooth = q;
-  if (!anchor) { anchor = q; run.dist = run.dist || 0; trail = [[q.at, run.dist]]; draw(); return; }
+  if (!anchor) { anchor = q; run.dist = run.dist || 0; mark(q, 1); trail = [[q.at, run.dist]]; draw(); return; }
   const d = meters(anchor, q), s = (q.at - anchor.at) / 1000;
   if (s <= 0) return;
-  if (d / s > 9) { if (s > 20) anchor = q; return; } // saut du GPS
-  if (d >= Math.max(10, c.accuracy)) { run.dist += d; anchor = q; }
+  if (d / s > 9) { if (s > 20) { anchor = q; mark(q, 1); } return; } // saut du GPS
+  if (d >= Math.max(10, c.accuracy)) { const before = run.dist; run.dist += d; splitKm(before, anchor.at, q.at); anchor = q; mark(q, 0); }
   trail.push([q.at, run.dist]);
   while (trail.length > 2 && q.at - trail[0][0] > 45000) trail.shift();
+}
+// Parcours : [heure, latitude, longitude, distance, 1 si le tracé reprend après une coupure].
+function mark(q, cut) {
+  if (conf.track) (run.path = run.path || []).push([q.at, +q.lat.toFixed(6), +q.lon.toFixed(6), Math.round(run.dist), cut]);
+  if (Date.now() - saved > 15000) { saved = Date.now(); save(); }
+}
+// Passage de chaque kilomètre : [heure, durée sans les pauses].
+function splitKm(before, t0, t1) {
+  run.km = run.km || [];
+  for (let k = run.km.length + 1; run.dist >= k * 1000; k++) {
+    const t = t0 + (k * 1000 - before) / (run.dist - before) * (t1 - t0);
+    run.km.push([Math.round(t), Math.round(elapsed(run, t))]);
+  }
 }
 function gpsStart() {
   if (!conf.gps || gpsId !== null || !navigator.geolocation) return;
@@ -692,7 +715,7 @@ function wristButton(b, at) {
 function stop() {
   if (run.paused) togglePause();
   run.end = Date.now(); gpsStop(); over = 0;
-  if (!run.data.length) { runs.splice(runs.indexOf(run), 1); say("Séance non enregistrée : aucune valeur reçue. Lance la mesure du pouls sur la montre."); }
+  if (!run.data.length && !(run.dist > 0)) { runs.splice(runs.indexOf(run), 1); say("Séance non enregistrée : aucun pouls ni distance reçus. Lance la mesure du pouls sur la montre."); }
   run = null; save(); if (lock) { lock.release(); lock = null; }
   setPhase(phase); list(); draw();
   quit = want; tick(); // séance finie : on coupe le pouls pour ménager la batterie
@@ -765,10 +788,63 @@ function draw() {
 function csv(r) {
   return '\ufeffDate;Heure;Pouls;Distance_m;Tour\r\n' + r.data.map(p => { const t = new Date(p[0]); return t.getFullYear() + '-' + pad(t.getMonth() + 1) + '-' + pad(t.getDate()) + ';' + t.toLocaleTimeString('fr-FR') + ';' + p[1] + ';' + (r.dist === undefined ? '' : p[2]) + ';' + (1 + (r.laps || []).filter(l => l[0] <= p[0]).length); }).join('\r\n') + '\r\n';
 }
-function exportRun(r) {
+// ---- Détail d'une séance : tracé, kilomètres, GPX ----
+function splits(r) {
+  const all = (r.km || []).map((k, i) => [String(i + 1), k[0], k[1], 1000]), n = all.length, rest = (r.dist || 0) - n * 1000;
+  if (rest >= 50) all.push([(rest / 1000).toFixed(2).replace('.', ','), r.end, elapsed(r), rest]);
+  let t = r.start, ms = 0;
+  return all.map(([name, at, el, m]) => {
+    const s = stats(r.data.filter(p => p[0] > t && p[0] <= at)), row = [name, dur(Math.round((el - ms) / 1000) * 1000), pace(m, el - ms), s ? s.avg : '--'];
+    t = at; ms = el; return row;
+  });
+}
+// Pouls moyen des 10 secondes qui précèdent chaque point du parcours.
+function pathPulse(r) {
+  let a = 0, b = 0, sum = 0; const d = r.data;
+  return r.path.map(p => {
+    while (b < d.length && d[b][0] <= p[0]) sum += d[b++][1];
+    while (a < b && d[a][0] < p[0] - GAP) sum -= d[a++][1];
+    return b > a ? Math.round(sum / (b - a)) : null;
+  });
+}
+function trace(r) {
+  const P = r.path, hr = pathPulse(r), known = hr.filter(v => v !== null), lo = Math.min(...known), hi = Math.max(...known);
+  const k = Math.cos(P[0][1] * Math.PI / 180) * 111195, X = P.map(p => (p[2] - P[0][2]) * k), Y = P.map(p => (P[0][1] - p[1]) * 111195);
+  const x0 = Math.min(...X), y0 = Math.min(...Y), w = Math.max(...X) - x0, h = Math.max(...Y) - y0;
+  const W = 600, H = Math.round(Math.max(200, Math.min(700, W * h / (w || 1)))), z = Math.min((W - 40) / (w || 1), (H - 80) / (h || 1), 4);
+  const px = i => (20 + (W - 40 - w * z) / 2 + (X[i] - x0) * z).toFixed(1), py = i => (20 + (H - 80 - h * z) / 2 + (Y[i] - y0) * z).toFixed(1);
+  const ink = v => { if (v === null) return '#9a8a85'; const f = hi > lo ? (v - lo) / (hi - lo) : .5; return 'rgb(' + [[236, 90], [160, 16], [120, 20]].map(c => Math.round(c[0] + f * (c[1] - c[0]))).join() + ')'; };
+  let out = '';
+  for (let i = 1; i < P.length; i++) out += P[i][4] ? '<path d="M' + px(i - 1) + ' ' + py(i - 1) + 'L' + px(i) + ' ' + py(i) + '" stroke="#9a8a85" stroke-width="2" stroke-dasharray="3 6"/>'
+    : '<path d="M' + px(i - 1) + ' ' + py(i - 1) + 'L' + px(i) + ' ' + py(i) + '" stroke="' + ink(hr[i]) + '" stroke-width="6" stroke-linecap="round"/>';
+  const n = P.length - 1, bar = [5000, 2000, 1000, 500, 200, 100, 50, 20].find(m => m * z <= W / 3) || 20;
+  out += '<circle cx="' + px(n) + '" cy="' + py(n) + '" r="8" fill="#241310"/><circle cx="' + px(0) + '" cy="' + py(0) + '" r="11" fill="none" stroke="#241310" stroke-width="4"/>';
+  out += '<path d="M20 ' + (H - 14) + 'h' + (bar * z).toFixed(1) + '" stroke="#241310" stroke-width="3"/><text x="20" y="' + (H - 24) + '" style="font-size:20px">' + (bar >= 1000 ? bar / 1000 + ' km' : bar + ' m') + '</text>';
+  return '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Tracé du parcours, nord en haut">' + out + '</svg>'
+    + (known.length ? '<div class="scale">Pouls ' + lo + '<i></i>' + hi + '</div>' : '') + '<p class="fine">Nord en haut. Cercle vide : départ. Point plein : arrivée. Pointillés : pause ou GPS perdu.</p>';
+}
+function gpx(r) {
+  const hr = pathPulse(r); let out = '';
+  r.path.forEach((p, i) => {
+    if (p[4] || !i) out += (i ? '</trkseg>' : '') + '<trkseg>\n';
+    out += '<trkpt lat="' + p[1] + '" lon="' + p[2] + '"><time>' + new Date(p[0]).toISOString() + '</time>' + (hr[i] === null ? '' : '<extensions><gpxtpx:TrackPointExtension><gpxtpx:hr>' + hr[i] + '</gpxtpx:hr></gpxtpx:TrackPointExtension></extensions>') + '</trkpt>\n';
+  });
+  return '<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Pouls jogging" xmlns="http://www.topografix.com/GPX/1/1" xmlns:gpxtpx="http://www.garmin.com/xmlschemas/TrackPointExtension/v1">\n<trk><name>Pouls jogging</name>' + out + '</trkseg></trk>\n</gpx>\n';
+}
+const hasPath = r => !!r.path && r.path.some(p => !p[4]);
+function details(r) {
+  const box = document.createElement('div'); box.className = 'more';
+  const rows = splits(r);
+  box.innerHTML = (hasPath(r) ? trace(r) : '<p class="fine">Pas de tracé pour cette séance.</p>')
+    + (rows.length ? '<table><thead><tr><th>Km</th><th>Temps</th><th>Allure</th><th>Pouls</th></tr></thead><tbody>' + rows.map(c => '<tr>' + c.map(x => '<td>' + x + '</td>').join('') + '</tr>').join('') + '</tbody></table>' : '');
+  if (hasPath(r)) { const b = document.createElement('button'); b.textContent = 'Exporter en GPX'; b.onclick = () => download(r, gpx(r), 'application/gpx+xml', 'gpx'); box.append(b); }
+  return box;
+}
+function exportRun(r) { download(r, csv(r), 'text/csv', 'csv'); }
+function download(r, text, type, ext) {
   const t = new Date(r.start), a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([csv(r)], { type: 'text/csv' }));
-  a.download = 'pouls-' + t.getFullYear() + '-' + pad(t.getMonth() + 1) + '-' + pad(t.getDate()) + '-' + pad(t.getHours()) + 'h' + pad(t.getMinutes()) + '.csv';
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = 'pouls-' + t.getFullYear() + '-' + pad(t.getMonth() + 1) + '-' + pad(t.getDate()) + '-' + pad(t.getHours()) + 'h' + pad(t.getMinutes()) + '.' + ext;
   a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
 function list() {
@@ -784,6 +860,11 @@ function list() {
     const ex = document.createElement('button'); ex.textContent = 'Exporter'; ex.onclick = () => exportRun(r);
     const del = document.createElement('button'); del.textContent = 'Supprimer';
     del.onclick = () => { if (del.dataset.sure) { runs.splice(runs.indexOf(r), 1); save(); list(); } else { del.dataset.sure = 1; del.textContent = 'Confirmer'; setTimeout(() => { delete del.dataset.sure; del.textContent = 'Supprimer'; }, 4000); } };
+    if (r.dist > 0) {
+      const more = document.createElement('button'); let box = null; more.textContent = 'Détails'; more.setAttribute('aria-expanded', 'false');
+      more.onclick = () => { if (box) { box.remove(); box = null; } else li.append(box = details(r)); more.textContent = box ? 'Fermer' : 'Détails'; more.setAttribute('aria-expanded', String(!!box)); };
+      act.append(more);
+    }
     act.append(ex, del); li.append(p, act); ul.append(li);
   }
 }
@@ -792,9 +873,9 @@ for (const n of ['Pouls', 'Tension', 'Oxygène', 'Mode sport', 'Pas', 'Sommeil',
 }
 $('seen').onsubmit = e => { e.preventDefault(); const v = $('note').value.trim(); if (v) write(Date.now(), '=== affiché : ' + v); $('note').value = ''; };
 $('explore').ontoggle = showLog;
-$('age-in').value = conf.age; $('limit').value = conf.limit; $('gps').checked = conf.gps; $('sound').checked = conf.sound; $('wrist').checked = conf.wrist; $('batt').value = conf.batt;
-for (const id of ['age-in', 'limit', 'gps', 'sound', 'wrist', 'batt']) $(id).oninput = () => {
-  conf = { age: $('age-in').value, limit: $('limit').value, gps: $('gps').checked, sound: $('sound').checked, wrist: $('wrist').checked, batt: $('batt').value };
+$('age-in').value = conf.age; $('limit').value = conf.limit; $('gps').checked = conf.gps; $('sound').checked = conf.sound; $('wrist').checked = conf.wrist; $('batt').value = conf.batt; $('track').checked = conf.track;
+for (const id of ['age-in', 'limit', 'gps', 'sound', 'wrist', 'batt', 'track']) $(id).oninput = () => {
+  conf = { age: $('age-in').value, limit: $('limit').value, gps: $('gps').checked, sound: $('sound').checked, wrist: $('wrist').checked, batt: $('batt').value, track: $('track').checked };
   try { localStorage.setItem(SKEY, JSON.stringify(conf)); } catch (e) {}
   if (!conf.gps) gpsStop(); else if (run) gpsStart();
   tick();
