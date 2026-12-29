@@ -62,7 +62,7 @@ pre{overflow:auto;max-height:240px;background:#f6efec;padding:12px;border-radius
 </head>
 <body>
 <header><div>
-  <div class="name"><strong>Pouls jogging</strong><strong class="ver">Version 2.1</strong></div>
+  <div class="name"><strong>Pouls jogging</strong><strong class="ver">Version 2.2</strong></div>
   <div class="top"><span id="state" role="status">Montre non connectée</span><span id="bat"></span></div>
   <p id="bpm">--</p>
   <p id="age">battements par minute</p>
@@ -78,6 +78,8 @@ pre{overflow:auto;max-height:240px;background:#f6efec;padding:12px;border-radius
 </div></header>
 <main>
   <p id="msg" role="alert"></p>
+  <button id="clock" hidden>Régler l'heure de la montre</button>
+  <p id="clockMsg" role="status"></p>
   <h2>Séance en cours</h2>
   <p class="fine" id="range"></p>
   <svg id="chart" aria-label="Pouls pendant la séance"></svg>
@@ -93,7 +95,7 @@ pre{overflow:auto;max-height:240px;background:#f6efec;padding:12px;border-radius
     <p class="fine">Zones calculées avec un pouls maximal estimé à 220 moins l'âge : c'est une moyenne, ton maximum réel peut être différent. Seule la distance est enregistrée, pas ton parcours.</p>
   </details>
   <details id="explore"><summary>Explorer les autres mesures</summary>
-    <p>Touche le nom de la mesure, lance-la sur la montre, puis note le chiffre affiché. Aucune commande n'est envoyée à la montre.</p>
+    <p>Touche le nom de la mesure, lance-la sur la montre, puis note le chiffre affiché. Cette partie n'envoie aucune commande à la montre.</p>
     <div class="marks" id="marks"></div>
     <form id="seen"><label for="note">Chiffre affiché par la montre</label><div class="act"><input id="note" autocomplete="off" placeholder="12/8, 98 %, 3450 pas"><button>Noter</button></div></form>
     <button id="copy">Copier les messages</button>
@@ -105,7 +107,7 @@ pre{overflow:auto;max-height:240px;background:#f6efec;padding:12px;border-radius
 const $ = id => document.getElementById(id);
 const KEY = 'pouls-jogging-v1';
 const GAP = 10000; // au-delà de 10 s sans valeur, la courbe est coupée
-let device = null, phase = 'off', last = null, run = null, log = [], lock = null, wanted = false;
+let device = null, phase = 'off', last = null, run = null, log = [], lock = null, wanted = false, tx = null, waiting = null;
 let runs = [];
 try { runs = JSON.parse(localStorage.getItem(KEY)) || []; } catch (e) {}
 // Page rechargée en pleine course : la séance reprend si sa dernière valeur a moins de 10 minutes.
@@ -132,7 +134,7 @@ function stats(d) {
   return { avg: Math.round(sum / d.length), lo, hi };
 }
 
-// ---- Montre : écoute seule, aucune commande n'est envoyée ----
+// ---- Montre : écoute seule, sauf le bouton « Régler l'heure » ----
 function decode(b) { return b.length >= 8 && b[0] === 0x99 && b[1] === 0x06 && b[7] >= 30 && b[7] <= 220 ? b[7] : null; }
 function write(at, text) {
   log.push(new Date(at).toLocaleTimeString('fr-FR') + ' ' + text);
@@ -142,6 +144,7 @@ function write(at, text) {
 function showLog() { if ($('explore').open) $('log').textContent = log.slice().reverse().join('\n') || 'Aucun message'; }
 function receive(channel, b, at) {
   write(at, channel + ' ' + [...b].map(x => x.toString(16).padStart(2, '0')).join(' '));
+  if (waiting && channel === 'fff1' && waiting.codes.includes(b[0])) waiting.done(b);
   const v = channel === 'fff1' ? decode(b) : null;
   if (v === null) return;
   last = [at, v];
@@ -159,6 +162,7 @@ async function link() {
   const pulse = await svc.getCharacteristic(0xfff1);
   pulse.addEventListener('characteristicvaluechanged', onValue);
   await pulse.startNotifications();
+  try { tx = await svc.getCharacteristic(0xfff2); } catch (e) { tx = null; }
   try { const c = await svc.getCharacteristic(0xfff3); c.addEventListener('characteristicvaluechanged', onValue); await c.startNotifications(); } catch (e) {}
   try { const c = await (await server.getPrimaryService(0xfee7)).getCharacteristic(0xfec8); c.addEventListener('characteristicvaluechanged', onValue); await c.startNotifications(); } catch (e) {}
   try {
@@ -187,6 +191,44 @@ async function retry() {
   }
   retrying = false;
 }
+
+// ---- Heure de la montre (commandes lues dans l'appli d'origine, CC Band 2.9.9) ----
+// 89 lit l'heure sans rien changer, réponse 29. C2 la règle, réponse 22 (réussi) ou 02 (refusé).
+// L'appli d'origine envoie aussi 88, qui efface les données de la montre : jamais utilisé ici.
+function ask(bytes, codes) {
+  return new Promise((ok, no) => {
+    const end = () => { clearTimeout(timer); waiting = null; };
+    const timer = setTimeout(() => { end(); ok(null); }, 4000);
+    waiting = { codes, done: b => { end(); ok(b); } };
+    write(Date.now(), 'envoi fff2 ' + bytes.map(x => x.toString(16).padStart(2, '0')).join(' '));
+    const data = new Uint8Array(bytes);
+    (tx.properties.writeWithoutResponse ? tx.writeValueWithoutResponse(data) : tx.writeValueWithResponse(data)).catch(e => { end(); no(e); });
+  });
+}
+async function readClock() {
+  const b = await ask([0x89, 0, 0], [0x29, 0x09]);
+  if (!b || b[0] !== 0x29 || b.length < 8 || b[3] > 12 || b[4] > 31 || b[5] > 23 || b[6] > 59 || b[7] > 59) return null;
+  return new Date(2000 + b[2], b[3] - 1, b[4], b[5], b[6], b[7]);
+}
+function clockBytes(d) {
+  const v = [d.getFullYear() % 100, d.getMonth() + 1, d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds(), d.getDay() || 7];
+  return [0xc2, 7, ...v, v.reduce((a, x) => a ^ x, 0)];
+}
+const full = d => d.toLocaleString('fr-FR', { dateStyle: 'full', timeStyle: 'short' });
+$('clock').onclick = async () => {
+  const tell = m => { $('clockMsg').textContent = m; };
+  $('clock').disabled = true; tell("Lecture de l'heure de la montre…");
+  try {
+    const before = await readClock();
+    if (!before) { tell("La montre n'a pas donné son heure dans le format attendu. Rien n'a été modifié."); return; }
+    const r = await ask(clockBytes(new Date()), [0x22, 0x02]);
+    if (r && r[0] === 0x02) { tell("La montre a refusé le réglage. Elle affichait : " + full(before) + '.'); return; }
+    const after = await readClock();
+    if (after && Math.abs(after - Date.now()) < 60000) tell('Montre réglée : ' + full(after) + '. Avant : ' + full(before) + '.');
+    else tell("Commande envoyée, mais réglage non confirmé. Regarde l'heure et la date sur la montre.");
+  } catch (e) { tell('Réglage interrompu : ' + e.message); }
+  finally { $('clock').disabled = false; }
+};
 
 // ---- Zones d'effort et alerte ----
 const ZONES = [[0, 'Échauffement'], [.6, 'Endurance facile'], [.7, 'Endurance active'], [.8, 'Effort soutenu'], [.9, 'Effort maximal']];
@@ -254,6 +296,7 @@ function setPhase(p) {
   phase = p;
   $('state').textContent = { off: 'Montre non connectée', busy: 'Connexion…', on: 'Montre connectée', lost: 'Connexion perdue, nouvel essai…' }[p];
   $('main').disabled = p === 'busy';
+  $('clock').hidden = p !== 'on' || !tx;
   $('mainText').textContent = p === 'busy' ? 'Connexion…' : p === 'off' ? (run ? 'Reconnecter la montre' : 'Connecter la montre') : run ? 'Maintenir pour terminer' : 'Démarrer la séance';
   $('end').hidden = !(run && p === 'off');
 }
