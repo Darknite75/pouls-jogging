@@ -170,7 +170,7 @@ textarea{width:100%;font:inherit;font-size:13px;margin-top:12px}
 </head>
 <body>
 <header class="bar"><div>
-  <div><strong>Pouls jogging</strong><span class="ver">Version 4.6</span></div>
+  <div><strong>Pouls jogging</strong><span class="ver">Version 4.7</span></div>
   <span id="bat"></span>
   <button id="link"><span id="state" role="status">Connecter</span></button>
 </div></header>
@@ -296,6 +296,16 @@ textarea{width:100%;font:inherit;font-size:13px;margin-top:12px}
       </div>
       <p class="fine">Pouls maximal estimé à 220 moins l'âge : c'est une moyenne. Le tracé reste sur ton téléphone, sauf si tu l'exportes. Il peut montrer ton adresse.</p>
     </div>
+    <div class="card">
+      <h2>Annonces vocales en course</h2>
+      <div class="set">
+        <label class="check"><input id="voice" type="checkbox"> Annoncer pouls, allure et distance</label>
+        <div><label for="every">Fréquence</label><select id="every" style="width:100%"><option value="30">Toutes les 30 secondes</option><option value="60">Toutes les minutes</option><option value="120">Toutes les 2 minutes</option><option value="300">Toutes les 5 minutes</option></select></div>
+      </div>
+      <button id="voiceTry">Écouter un exemple</button>
+      <p id="voiceMsg" role="status" style="margin-top:10px"></p>
+      <p class="fine">Le son sort dans tes écouteurs s'ils sont branchés ou connectés au téléphone. Règle le volume avec le son des médias.</p>
+    </div>
     <div class="card" id="ctl">
       <h2>Ma montre</h2>
       <div class="set"><div><label for="batt">M'alerter quand sa batterie descend à (%, 0 pour jamais)</label><input id="batt" type="number" inputmode="numeric" min="0" max="90"></div></div>
@@ -353,7 +363,7 @@ for (const r of runs) if (!r.end) {
   if (!run && Date.now() - t < 600000) run = r; else r.end = t;
 }
 const SKEY = 'pouls-jogging-reglages';
-let conf = { age: '', limit: '', gps: true, sound: true, wrist: true, batt: 25, track: true, bed: '22:30', lift: true, lit: 8 };
+let conf = { age: '', limit: '', gps: true, sound: true, wrist: true, batt: 25, track: true, bed: '22:30', lift: true, lit: 8, voice: true, every: 30 };
 try { Object.assign(conf, JSON.parse(localStorage.getItem(SKEY))); } catch (e) {}
 let saved = 0;
 // Dernières mesures ponctuelles, affichées sur l'accueil.
@@ -1074,7 +1084,7 @@ function togglePause() {
     if (gymOn()) { if (gym.rest) gym.rest.end += now - run.paused; if (gym.hold) gym.hold.start += now - run.paused; }
     run.off = (run.off || 0) + now - run.paused; run.paused = null;
   }
-  else run.paused = now;
+  else { run.paused = now; hush(); }
   stepJob = run.paused || stepJob === 'count' ? 'count' : 'base'; // les pas faits en pause ne comptent pas
   anchor = null; smooth = null; trail = []; over = 0; // le trajet fait en pause ne compte pas
   save(); setPhase(phase); tick();
@@ -1101,7 +1111,7 @@ function stop() {
   if (run.paused) togglePause();
   if (gymOn()) gymEnd();
   const wasGym = run.gym;
-  run.end = Date.now(); gpsStop(); over = 0;
+  run.end = Date.now(); gpsStop(); over = 0; hush();
   if (run.watch) { sportOff = true; sportDue = true; }
   if (!run.gym) stepEnd = run;
   if (!run.data.length && !(run.dist > 0) && !run.watch && !(run.steps > 0)) { runs.splice(runs.indexOf(run), 1); if (!wasGym) say("Course non enregistrée : aucun pouls, pas ni distance reçus. Lance la mesure du pouls sur la montre."); }
@@ -1358,7 +1368,44 @@ function tick() {
   $('runSteps').textContent = run && run.steps !== undefined ? run.steps.toLocaleString('fr-FR') : '--'; $('cadence').textContent = cadence(now);
   const a = trail[0], z = trail[trail.length - 1];
   $('pace').textContent = run && a && now - z[0] < 15000 ? pace(z[1] - a[1], z[0] - a[0]) : '--';
+  announce(now);
 }
+// Annonces vocales : la voix du téléphone, dans les écouteurs s'ils sont connectés.
+const synth = window.speechSynthesis;
+const hush = () => { if (synth) synth.cancel(); };
+function speak(text, done) {
+  if (!synth || !window.SpeechSynthesisUtterance) { if (done) done(false); return; }
+  synth.cancel(); // une annonce en retard ne s'ajoute pas à la suivante
+  const u = new SpeechSynthesisUtterance(text), fr = synth.getVoices().filter(v => /^fr/i.test(v.lang));
+  u.lang = 'fr-FR'; const v = fr.find(v => v.localService && /FR$/i.test(v.lang)) || fr.find(v => v.localService) || fr[0]; if (v) u.voice = v;
+  if (done) { u.onstart = () => done(true); u.onerror = () => done(false); }
+  synth.speak(u);
+}
+// Une mesure absente ou trop ancienne n'est pas annoncée.
+function report(bpm, speed, dist) {
+  const out = [], p = /^(\d+):(\d\d)$/.exec(speed);
+  if (bpm) out.push('Pouls ' + bpm);
+  if (p) out.push('Allure ' + p[1] + (p[1] === '1' ? ' minute' : ' minutes') + (+p[2] ? ' ' + +p[2] : ''));
+  if (dist >= 995) out.push('Distance ' + (dist / 1000).toFixed(2).replace(/0$/, '').replace(/\.0$/, '').replace('.', ',') + (dist < 1995 ? ' kilomètre' : ' kilomètres'));
+  else if (dist >= 10) out.push('Distance ' + Math.round(dist / 10) * 10 + ' mètres');
+  return out.join('. ');
+}
+let saidRun = null, saidEvery = 0, said = 0;
+function announce(now) {
+  if (!run || run.gym || run.paused || !conf.voice) { saidRun = null; return; }
+  const every = +conf.every || 30, n = Math.floor(elapsed(run, now) / 1000 / every);
+  if (saidRun !== run || saidEvery !== every) { saidRun = run; saidEvery = every; said = n; return; }
+  if (n <= said) return;
+  said = n;
+  const text = report(last && now - last[0] < 6000 ? last[1] : 0, $('pace').textContent, run.dist || 0);
+  if (text) speak(text + '.');
+}
+$('voiceTry').onclick = () => {
+  let heard = false; const out = m => { $('voiceMsg').textContent = m; };
+  out('');
+  const t = setTimeout(() => { if (!heard) out("Le téléphone n'a pas parlé. Vérifie qu'une voix française est installée dans les réglages « Synthèse vocale » d'Android, et le volume des médias."); }, 4000);
+  speak(report(142, '5:34', 1250) + '.', ok => { heard = ok; if (ok) { clearTimeout(t); out('Tu dois entendre la voix maintenant.'); } });
+};
 // Pouls en direct : une minute glissante, gardée à l'écran quand la mesure s'arrête, jamais enregistrée.
 let live = [];
 function keepLive(at, v) {
@@ -1488,9 +1535,10 @@ for (const n of ['Pouls', 'Tension', 'Oxygène', 'Mode sport', 'Pas', 'Sommeil',
 }
 $('seen').onsubmit = e => { e.preventDefault(); const v = $('note').value.trim(); if (v) write(Date.now(), '=== affiché : ' + v); $('note').value = ''; };
 $('explore').ontoggle = showLog;
-$('age-in').value = conf.age; $('limit').value = conf.limit; $('gps').checked = conf.gps; $('sound').checked = conf.sound; $('wrist').checked = conf.wrist; $('batt').value = conf.batt; $('track').checked = conf.track; $('bed').value = conf.bed; $('lift').checked = conf.lift; $('lit').value = conf.lit;
-for (const id of ['age-in', 'limit', 'gps', 'sound', 'wrist', 'batt', 'track', 'bed', 'lift', 'lit']) $(id).oninput = () => {
-  conf = { age: $('age-in').value, limit: $('limit').value, gps: $('gps').checked, sound: $('sound').checked, wrist: $('wrist').checked, batt: $('batt').value, track: $('track').checked, bed: $('bed').value, lift: $('lift').checked, lit: $('lit').value };
+$('age-in').value = conf.age; $('limit').value = conf.limit; $('gps').checked = conf.gps; $('sound').checked = conf.sound; $('wrist').checked = conf.wrist; $('batt').value = conf.batt; $('track').checked = conf.track; $('bed').value = conf.bed; $('lift').checked = conf.lift; $('lit').value = conf.lit; $('voice').checked = conf.voice; $('every').value = conf.every;
+for (const id of ['age-in', 'limit', 'gps', 'sound', 'wrist', 'batt', 'track', 'bed', 'lift', 'lit', 'voice', 'every']) $(id).oninput = () => {
+  conf = { age: $('age-in').value, limit: $('limit').value, gps: $('gps').checked, sound: $('sound').checked, wrist: $('wrist').checked, batt: $('batt').value, track: $('track').checked, bed: $('bed').value, lift: $('lift').checked, lit: $('lit').value, voice: $('voice').checked, every: +$('every').value };
+  if (!conf.voice) hush();
   try { localStorage.setItem(SKEY, JSON.stringify(conf)); } catch (e) {}
   if (!conf.gps) gpsStop(); else if (run) gpsStart();
   if (id === 'bed') showNights();
