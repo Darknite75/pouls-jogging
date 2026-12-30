@@ -36,6 +36,10 @@ body:not(.run) #bpm.none~#main{margin-top:0}
 #age{margin:4px 0 0;font-size:16px}
 #zone{margin:8px 0 0;font-size:19px;font-weight:700}
 #zone:empty{display:none}
+#live{display:block;width:100%;height:120px;margin-top:12px}
+#live text{font-size:13px;fill:#fff}
+#liveInfo{margin:4px 0 0;font-size:15px}
+body.run #liveBox{display:none}
 #zone.high{background:#fff;color:var(--deep);padding:8px 12px;border-radius:8px}
 .lanes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));border-block:2px solid var(--line);margin-top:14px}
 .lanes div{padding:10px 4px 10px 12px;border-left:2px solid var(--line)}
@@ -166,7 +170,7 @@ textarea{width:100%;font:inherit;font-size:13px;margin-top:12px}
 </head>
 <body>
 <header class="bar"><div>
-  <div><strong>Pouls jogging</strong><span class="ver">Version 4.5</span></div>
+  <div><strong>Pouls jogging</strong><span class="ver">Version 4.6</span></div>
   <span id="bat"></span>
   <button id="link"><span id="state" role="status">Connecter</span></button>
 </div></header>
@@ -179,6 +183,7 @@ textarea{width:100%;font:inherit;font-size:13px;margin-top:12px}
       <p id="bpm">--</p>
       <p id="age">battements par minute</p>
       <p id="zone"></p>
+      <div id="liveBox" hidden><svg id="live" role="img" aria-label="Mon pouls en direct, sur la dernière minute"></svg><p id="liveInfo"></p></div>
       <div class="lanes">
         <div><b id="time">0:00</b><span>Durée</span></div>
         <div><b id="dist">--</b><span>Distance (km)</span></div>
@@ -411,7 +416,7 @@ function receive(channel, b, at) {
   if (channel === 'fff1') follow(b, at);
   const v = channel === 'fff1' ? decode(b) : null;
   if (v === null) return;
-  last = [at, v]; tries = 0;
+  last = [at, v]; tries = 0; if (!run && !(runs[0] && at - runs[0].end < 6000)) keepLive(at, v);
   if (gymOn() && !run.paused) gymPulse(v);
   if (run && !run.paused) { run.data.push([at, v, Math.round(run.dist || 0)]); if (at - saved > 15000) { saved = at; save(); } }
   if (!run || !run.paused) watchLimit(v, at);
@@ -1348,10 +1353,31 @@ function tick() {
   $('zone').className = high ? 'high' : '';
   $('zone').textContent = high ? 'Au-dessus de ' + lim + ' : ralentis' : run && run.paused ? 'Séance en pause' : fresh ? zone(last[1]) : '';
   $('dist').textContent = run && run.dist !== undefined ? (run.dist / 1000).toFixed(2).replace('.', ',') : '--';
+  drawLive(now);
   for (const e of document.querySelectorAll('.stepLane')) e.hidden = !!(run && run.gym);
   $('runSteps').textContent = run && run.steps !== undefined ? run.steps.toLocaleString('fr-FR') : '--'; $('cadence').textContent = cadence(now);
   const a = trail[0], z = trail[trail.length - 1];
   $('pace').textContent = run && a && now - z[0] < 15000 ? pace(z[1] - a[1], z[0] - a[0]) : '--';
+}
+// Pouls en direct : une minute glissante, gardée à l'écran quand la mesure s'arrête, jamais enregistrée.
+let live = [];
+function keepLive(at, v) {
+  if (live.length && at - live[live.length - 1][0] > 20000) live = []; // nouvelle mesure
+  live.push([at, v]); if (live.length > 1800) live.shift();
+}
+function drawLive(now) {
+  $('liveBox').hidden = !!run || !live.length; if (run) { live = []; return; }
+  const svg = $('live'), W = svg.clientWidth, H = 120; if (!live.length || !W) return;
+  const z = live[live.length - 1], t1 = now - z[0] > 5000 ? z[0] : Math.max(now, z[0]), t0 = t1 - 60000, L = live.filter(p => p[0] >= t0 - 2000), V = L.map(p => p[1]);
+  let lo = Math.floor((Math.min(...V) - 3) / 10) * 10, hi = Math.ceil((Math.max(...V) + 3) / 10) * 10; if (hi - lo < 30) { hi += 10; if (hi - lo < 30) lo -= 10; }
+  const x = t => 34 + (t - t0) / 60000 * (W - 44), y = v => 8 + (hi - v) / (hi - lo) * (H - 34), step = hi - lo > 60 ? 40 : hi - lo > 30 ? 20 : 10;
+  let out = '', path = '';
+  for (let v = lo; v <= hi; v += step) out += '<path d="M34 ' + y(v) + 'H' + W + '" stroke="#fff" stroke-opacity=".3"/><text x="0" y="' + (y(v) + 4) + '">' + v + '</text>';
+  L.forEach((p, i) => { path += (i && p[0] - L[i - 1][0] <= GAP ? 'L' : 'M') + Math.max(34, x(p[0])).toFixed(1) + ' ' + y(p[1]).toFixed(1); });
+  out += '<path d="' + path + '" fill="none" stroke="#fff" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/><circle cx="' + x(z[0]).toFixed(1) + '" cy="' + y(z[1]).toFixed(1) + '" r="5" fill="#fff"/>';
+  out += '<text x="34" y="' + (H - 4) + '">1 min avant</text><text x="' + W + '" y="' + (H - 4) + '" text-anchor="end">' + (t1 === z[0] && now - z[0] > 5000 ? 'fin' : 'maintenant') + '</text>';
+  svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H); svg.innerHTML = out;
+  const s = stats(live); $('liveInfo').textContent = live.length < 5 ? '' : 'Moyenne ' + s.avg + ', de ' + s.lo + ' à ' + s.hi;
 }
 function draw() {
   tick();
