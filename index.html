@@ -166,7 +166,7 @@ textarea{width:100%;font:inherit;font-size:13px;margin-top:12px}
 </head>
 <body>
 <header class="bar"><div>
-  <div><strong>Pouls jogging</strong><span class="ver">Version 4.0</span></div>
+  <div><strong>Pouls jogging</strong><span class="ver">Version 4.1</span></div>
   <span id="bat"></span>
   <button id="link"><span id="state" role="status">Connecter</span></button>
 </div></header>
@@ -296,9 +296,10 @@ textarea{width:100%;font:inherit;font-size:13px;margin-top:12px}
         <label class="check"><input id="lift" type="checkbox"> Allumer l'écran quand je lève le poignet</label>
         <div><label for="lit">L'écran reste allumé (secondes)</label><input id="lit" type="number" inputmode="numeric" min="3" max="30"></div>
       </div>
-      <button id="french" class="go">Mettre l'heure en 24 h et en français</button>
+      <button id="french" class="go">Mettre l'heure en 24 h</button>
       <p id="frenchMsg" role="status" style="margin:10px 0"></p>
-      <p class="fine">La montre reçoit ces réglages ensemble, avec les kilomètres et les vibrations activées. L'alerte d'éloignement du téléphone est coupée.</p>
+      <button id="other24" hidden>Toujours en AM/PM : essayer l'autre code</button>
+      <p class="fine">Les jours restent en anglais : ce modèle ne connaît que l'anglais et le chinois. La montre est aussi remise à l'heure du téléphone. Elle reçoit ces réglages ensemble, avec les kilomètres et les vibrations activées. L'alerte d'éloignement du téléphone est coupée.</p>
     </div>
     <details class="card"><summary>Les boutons de la montre</summary>
       <p>Sur la montre, ouvre le menu musique par un appui long.</p>
@@ -512,7 +513,7 @@ function showCtl() {
   $('bp').disabled = sending || off || !!(run && active !== BP);
   $('sleep').disabled = sending || !!run || phase !== 'on' || !tx;
   $('alarm').disabled = $('alarmTry').disabled = $('sleep').disabled;
-  for (const id of ['steps', 'clock', 'text', 'sport', 'buzz', 'french']) $(id).disabled = sending || off;
+  for (const id of ['steps', 'clock', 'text', 'sport', 'buzz', 'french', 'other24']) $(id).disabled = sending || off;
 }
 // Suit ce que la montre annonce, que la mesure soit lancée du téléphone ou du poignet.
 function follow(b, at) {
@@ -636,19 +637,28 @@ function showSport() {
     ul.append(li);
   }
 }
-// FB lit la version de la montre. 9B règle d'un coup : 24 h, unités, durée d'écran, vibrations, poignet levé, langue (4 = français).
-$('french').onclick = () => command('', async () => {
+// 9B règle d'un coup : 24 h, unités, durée d'écran, vibrations, poignet levé, langue. Réponse 2B : reçu.
+// L'ancienne appli envoie 1 pour le 24 h ; l'autre code (0) reste à essayer. C2 remet ensuite la montre à l'heure, pour rafraîchir l'affichage.
+// Langue : 0 (anglais). L'ancienne appli n'envoie jamais le français à cette famille de montres (ZHJ).
+const H24 = 'pouls-jogging-24h';
+const set24 = code => command('', async () => {
   const out = m => { $('frenchMsg').textContent = m; };
   out('Envoi…');
   try {
-    const f = await ask([0xfb, 0, 0], [0xfb]), ver = f ? String.fromCharCode(...f.slice(2, 14)).replace(/[^ -~]/g, '') : '';
-    const fr = /^A/.test(ver) && !ver.startsWith('A02BC7N2'), lit = Math.max(3, Math.min(30, Math.round(+conf.lit) || 8));
-    const v = [1, 0, lit, 0, 1, 2, conf.lift ? 1 : 0, fr ? 4 : 0, 0, 0, 0, 0, 0, 0, 0];
-    const r = await ask([0x9b, 15, ...v, v.reduce((a, x) => a ^ x, 0)], [0x3b, 0x1b, 0x9b]);
-    if (r && r[0] === 0x1b) { out('La montre a refusé le réglage.'); return; }
-    out((r ? 'Réglage reçu par la montre.' : 'Réglage envoyé, sans réponse de la montre.') + (fr ? " Regarde son écran : l'heure doit être en 24 h et le jour en français." : ' Heure en 24 h. ' + (ver ? "Mais l'ancienne appli ne propose pas le français pour cette version de montre (" + ver + ')' : "La montre n'a pas donné sa version, je n'ai donc pas demandé le français") + '.'));
+    const lit = Math.max(3, Math.min(30, Math.round(+conf.lit) || 8));
+    const v = [code, 0, lit, 0, 1, 2, conf.lift ? 1 : 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    const r = await ask([0x9b, 15, ...v, v.reduce((a, x) => a ^ x, 0)], [0x2b, 0x3b, 0x0b, 0x1b]);
+    if (!r) { out("La montre n'a pas répondu. Recommence."); return; }
+    if (r[0] < 0x20) { out('La montre a refusé le réglage.'); return; }
+    try { localStorage.setItem(H24, String(code)); } catch (e) {}
+    const c = await ask(clockBytes(new Date()), [0x22, 0x02]);
+    $('other24').hidden = false;
+    out('Réglage reçu par la montre (code ' + code + ')' + (c && c[0] === 0x22 ? ", heure mise à jour. Éteins puis rallume son écran et regarde l'heure." : ", mais l'heure n'a pas été confirmée. Recommence."));
   } catch (e) { out('Envoi interrompu : ' + e.message); }
 });
+const code24 = () => localStorage.getItem(H24) === '0' ? 0 : 1;
+$('french').onclick = () => set24(code24());
+$('other24').onclick = () => set24(1 - code24());
 // ---- Sommeil : C4 demande 1 à 3 heures d'historique, réponse 24 en tranches de 10 minutes ----
 const NKEY = 'pouls-jogging-nuits', SLOT = 600000;
 let nights = [];
