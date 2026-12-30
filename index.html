@@ -186,7 +186,7 @@ textarea{width:100%;font:inherit;font-size:13px;margin-top:12px}
 </head>
 <body>
 <header class="bar"><div>
-  <div><strong>Pouls jogging</strong><span class="ver">Version 4.9</span></div>
+  <div><strong>Pouls jogging</strong><span class="ver">Version 5.0</span></div>
   <span id="bat"></span>
   <button id="link"><span id="state" role="status">Connecter</span></button>
 </div></header>
@@ -359,6 +359,14 @@ textarea{width:100%;font:inherit;font-size:13px;margin-top:12px}
       <button id="other24" hidden>Toujours en AM/PM : essayer l'autre code</button>
       <p class="fine">Les jours restent en anglais : ce modèle ne connaît que l'anglais et le chinois. Elle reçoit l'écran et le format de l'heure ensemble, avec les kilomètres et les vibrations activées. L'alerte d'éloignement du téléphone est coupée.</p>
     </div>
+    <div class="card">
+      <h2>Sauvegarde</h2>
+      <p id="bkInfo"></p>
+      <div class="act"><button id="bkSave" class="go">Enregistrer une sauvegarde</button><button id="bkOpen">Récupérer une sauvegarde</button></div>
+      <input id="bkFile" type="file" accept=".json,application/json" aria-label="Fichier de sauvegarde" hidden>
+      <p id="bkMsg" role="status" style="margin:10px 0"></p>
+      <p class="fine">Le fichier contient tes séances, tes parcours, tes nuits, tes réglages et tes réveils. Il n'est pas chiffré : garde-le dans un endroit privé. La récupération ajoute ce qui manque, sans rien effacer.</p>
+    </div>
     <details class="card"><summary>Les boutons de la montre</summary>
       <p>Sur la montre, ouvre le menu musique par un appui long.</p>
       <p><b>Lecture/pause</b> démarre la séance, puis la met en pause ou la reprend.</p>
@@ -441,6 +449,7 @@ function tab(name) {
   if (name === 'wake') { looks.forEach(f => f()); showWake(); }
   if (name === 'runs' && Date.now() - sportAt > 30000) sportDue = true; // le mode course de la montre est relu à l'ouverture
   if (name === 'runs') showCmp();
+  if (name === 'set') showBackup();
   scrollTo(0, 0); draw();
 }
 document.addEventListener('click', e => {
@@ -1699,10 +1708,91 @@ for (const id of ['age-in', 'limit', 'gps', 'sound', 'wrist', 'batt', 'track', '
   if (id === 'bed') showNights();
   tick();
 };
+// ---- Sauvegarde : un fichier choisi par l'utilisateur, rien n'est envoyé ----
+const BKEY = 'pouls-jogging-sauvegarde', many = (n, w) => n + ' ' + w + (n > 1 ? 's' : '');
+function showBackup() {
+  const t = +localStorage.getItem(BKEY), n = runs.filter(r => r !== run && r.end > t).length;
+  $('bkInfo').textContent = !t ? "Aucune sauvegarde faite depuis ce téléphone. Sans elle, effacer les données de Chrome efface ton historique." : 'Dernière sauvegarde ' + when(t) + '. ' + (n ? many(n, 'séance') + ' depuis.' : 'Aucune séance depuis.');
+}
+const backup = () => JSON.stringify({ type: 'pouls-jogging', v: 1, at: Date.now(), runs: runs.filter(r => r !== run).map(packRun), nights, conf, wake: { ...wake, sent: null, trial: null } });
+$('bkSave').onclick = () => {
+  const text = backup(), d = new Date(), a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+  a.download = 'pouls-jogging-sauvegarde-' + d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + '-' + pad(d.getHours()) + 'h' + pad(d.getMinutes()) + '.json';
+  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  try { localStorage.setItem(BKEY, String(Date.now())); } catch (e) {}
+  showBackup(); $('bkMsg').textContent = 'Fichier ' + a.download + ' (' + Math.max(1, Math.round(text.length / 1000)) + ' ko), dans tes téléchargements. Copie-le ailleurs que sur ce téléphone.';
+};
+// Le fichier peut venir de n'importe où : on ne garde que des nombres, et les rares textes attendus.
+function safeCopy(v, key) {
+  if (v === null || typeof v === 'boolean') return v;
+  if (typeof v === 'number') return isFinite(v) ? v : undefined;
+  if (typeof v === 'string') return key === 'gym' ? v.slice(0, 60) : key === 'dz' || key === 'pz' ? (/^[-0-9a-z |]*$/.test(v) ? v : undefined) : undefined;
+  if (Array.isArray(v)) return v.map(x => safeCopy(x));
+  const o = {}; for (const k of Object.keys(v)) { if (!/^[a-zA-Z]{1,12}$/.test(k)) continue; const x = safeCopy(v[k], k); if (x !== undefined) o[k] = x; }
+  return o;
+}
+const rowsOk = (L, n) => Array.isArray(L) && L.every(p => Array.isArray(p) && p.length >= n && p.every(Number.isFinite));
+function readRun(x) {
+  const r = openRun(safeCopy(x));
+  if (!(r.start > 0) || !(r.end >= r.start) || !rowsOk(r.data, 2)) return null;
+  if (r.path && !(rowsOk(r.path, 5) && r.path.every(p => Math.abs(p[1]) <= 85 && Math.abs(p[2]) <= 180))) return null;
+  for (const k of ['km', 'laps', 'stepLog']) if (r[k] !== undefined && !rowsOk(r[k], 2)) delete r[k];
+  for (const k of ['dist', 'steps', 'off']) if (r[k] !== undefined && !Number.isFinite(r[k])) delete r[k];
+  if (r.gym !== undefined && typeof r.gym !== 'string') delete r.gym;
+  delete r.paused; return r;
+}
+const readSaved = L => (Array.isArray(L) ? L : []).map(x => { try { return readRun(x); } catch (e) { return null; } });
+function readNights(L) { return (Array.isArray(L) ? L : []).map(x => { try { const n = safeCopy(x); return n.day > 0 && rowsOk(n.slots, 2) ? n : null; } catch (e) { return null; } }); }
+function readConf(c) {
+  const o = { ...conf }; for (const k of Object.keys(conf)) { const v = c && c[k]; if (['string', 'number', 'boolean'].includes(typeof v) && String(v).length < 12 && (typeof conf[k] === 'boolean') === (typeof v === 'boolean')) o[k] = v; }
+  return o;
+}
+function readWake(w) {
+  if (!w || !Array.isArray(w.list) || w.list.length !== 2 || !w.list.every(a => a && /^\d\d:\d\d$/.test(a.at) && Array.isArray(a.days) && a.days.length === 7)) return null;
+  const o = { ...wake, list: w.list.map(a => ({ on: !!a.on, at: a.at, days: a.days.map(d => d ? 1 : 0) })), again: !!w.again, sent: null, trial: null };
+  for (const k of ['sex', 'height', 'weight', 'stride', 'goal']) if (['string', 'number'].includes(typeof w[k]) && /^\d{0,5}$/.test(String(w[k]))) o[k] = w[k];
+  return o;
+}
+function restore(text) {
+  const out = m => { $('bkMsg').textContent = m; };
+  if (run) { out('Termine ta séance avant de récupérer une sauvegarde.'); return; }
+  let f = null; try { f = JSON.parse(text); } catch (e) {}
+  if (!f || f.type !== 'pouls-jogging') { out("Ce fichier n'est pas une sauvegarde de Pouls jogging. Rien n'a changé."); return; }
+  if (f.v !== 1) { out("Cette sauvegarde vient d'une version plus récente. Recharge la page, puis recommence."); return; }
+  const R = readSaved(f.runs), N = readNights(f.nights), bad = [...R, ...N].filter(x => !x).length;
+  const have = new Set(runs.map(r => r.start)), addR = R.filter(r => r && !have.has(r.start) && have.add(r.start));
+  const day = n => new Date(n.day).toDateString(), known = new Map(nights.map(n => [day(n), n])); let addN = 0, more = 0;
+  for (const n of N) if (n) {
+    const old = known.get(day(n));
+    if (!old) { known.set(day(n), n); addN++; continue; }
+    const all = new Map([...n.slots, ...(old.slots || [])]); // ce qui est déjà sur le téléphone passe avant
+    if (all.size > (old.slots || []).length) { known.set(day(n), { ...n, ...old, slots: [...all].sort((a, b) => a[0] - b[0]) }); more++; }
+  }
+  const nextR = [...runs, ...addR].sort((a, b) => b.start - a.start), nextN = [...known.values()].sort((a, b) => b.day - a.day);
+  const before = [KEY, NKEY].map(k => [k, localStorage.getItem(k)]);
+  try { localStorage.setItem(KEY, JSON.stringify(nextR.map(packRun))); localStorage.setItem(NKEY, JSON.stringify(nextN)); }
+  catch (e) { for (const [k, v] of before) try { if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (x) {} out("Pas assez de place dans le navigateur. Rien n'a changé."); return; }
+  runs = nextR; nights = nextN;
+  // Réglages et réveils : repris seulement si ce téléphone n'en a pas encore.
+  let set = false; const w = readWake(f.wake);
+  try {
+    if (f.conf && localStorage.getItem(SKEY) === null) { localStorage.setItem(SKEY, JSON.stringify(readConf(f.conf))); set = true; }
+    if (w && localStorage.getItem(AKEY) === null) { localStorage.setItem(AKEY, JSON.stringify(w)); set = true; }
+  } catch (e) {}
+  list(); showNights(); showBackup();
+  const parts = [addR.length ? many(addR.length, 'séance') : '', addN ? many(addN, 'nuit') : ''].filter(Boolean);
+  const msg = (parts.length ? 'Récupéré : ' + parts.join(' et ') + '.' : more ? '' : "Tout était déjà sur ce téléphone.") + (more ? ' ' + many(more, 'nuit') + ' complétée' + (more > 1 ? 's' : '') + '.' : '') + (set ? ' Réglages repris. Enregistre à nouveau tes réveils sur la montre.' : '') + (bad ? ' ' + many(bad, 'élément') + ' illisible' + (bad > 1 ? 's' : '') + ', laissé' + (bad > 1 ? 's' : '') + ' de côté.' : '');
+  out(msg.trim());
+  if (set && phase === 'off') { try { sessionStorage.setItem(BKEY, msg.trim()); } catch (e) {} window.history.scrollRestoration = 'manual'; location.reload(); }
+  else if (set) out(msg.trim() + ' Recharge la page pour les voir.');
+}
+$('bkOpen').onclick = () => $('bkFile').click();
+$('bkFile').onchange = async () => { const f = $('bkFile').files[0]; $('bkFile').value = ''; if (!f) return; if (f.size > 2e7) { $('bkMsg').textContent = "Ce fichier est trop gros pour être une sauvegarde. Rien n'a changé."; return; } $('bkMsg').textContent = 'Lecture…'; try { restore(await f.text()); } catch (e) { $('bkMsg').textContent = 'Lecture impossible : ' + e.message; } };
 $('copy').onclick = async () => { try { await navigator.clipboard.writeText(log.join('\n')); $('copy').textContent = 'Copié'; } catch (e) { $('copy').textContent = 'Copie impossible'; } setTimeout(() => $('copy').textContent = 'Copier les messages', 2000); };
 addEventListener('resize', draw);
 setInterval(tick, 1000);
 takePlan(); setPhase('off'); list(); showSeen(); showSport(); tab('home');
+try { const m = sessionStorage.getItem(BKEY); if (m) { sessionStorage.removeItem(BKEY); tab('set'); $('bkMsg').textContent = m; setTimeout(() => $('bkMsg').scrollIntoView({ block: 'center', behavior: 'instant' }), 600); } } catch (e) {}
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { showSeen(); showWake(); } });
 if (run) { say('Séance en cours retrouvée. Reconnecte la montre pour continuer.'); gpsStart(); }
 if (!navigator.bluetooth) say("Le Bluetooth n'est pas disponible ici. Ouvre cette page dans Chrome sur Android, à une adresse qui commence par https.");
