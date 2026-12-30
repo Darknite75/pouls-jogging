@@ -166,7 +166,7 @@ textarea{width:100%;font:inherit;font-size:13px;margin-top:12px}
 </head>
 <body>
 <header class="bar"><div>
-  <div><strong>Pouls jogging</strong><span class="ver">Version 4.2</span></div>
+  <div><strong>Pouls jogging</strong><span class="ver">Version 4.3</span></div>
   <span id="bat"></span>
   <button id="link"><span id="state" role="status">Connecter</span></button>
 </div></header>
@@ -217,7 +217,8 @@ textarea{width:100%;font:inherit;font-size:13px;margin-top:12px}
       <p class="fine">La montre n'envoie rien pendant la course. Ferme le mode course, reviens ici : l'appli relit le total de chaque jour (3 derniers jours).</p>
       <ul id="sportOut"></ul>
       <p id="sportMsg" role="status"></p>
-      <button id="sport">Relire la montre</button>
+      <div class="act"><button id="sportGo" class="go">Lancer la course sur la montre</button><button id="sport">Relire la montre</button></div>
+      <p class="fine" style="margin-top:10px">Lancée d'ici, la course est chronométrée par l'appli : sa durée est gardée même si la montre n'enregistre rien. Termine-la aussi depuis l'appli.</p>
     </div>
   </section>
 
@@ -520,6 +521,7 @@ function showCtl() {
   $('sleep').disabled = sending || !!run || phase !== 'on' || !tx;
   $('alarm').disabled = $('alarmTry').disabled = $('sleep').disabled;
   for (const id of ['steps', 'clock', 'text', 'sport', 'buzz', 'french', 'other24']) $(id).disabled = sending || off;
+  $('sportGo').disabled = sending || off || !!run;
 }
 // Suit ce que la montre annonce, que la mesure soit lancée du téléphone ou du poignet.
 function follow(b, at) {
@@ -628,6 +630,21 @@ const readSport = () => command('', async () => {
   out(!answers ? "La montre n'a pas répondu. Vérifie que son mode course est fermé, puis relis." : Object.keys(worn).length ? 'Relu ' + when(Date.now()) + '.' : 'La montre ne garde aucune course sur les 3 derniers jours.');
 });
 $('sport').onclick = readSport;
+// 94 lance ou arrête un mode sport ; 04 = course, le code que la montre renvoie dans A2. Réponse attendue 34, 14 = refus.
+let sportOff = false; // arrêt à envoyer dès que la montre est joignable
+const sendSport = on => ask(frame(0x94, 0x11, [4, 0, 0, 0, on ? 1 : 0]), [0x34, 0x24, 0x94, 0x14, 0x04]);
+$('sportGo').onclick = () => {
+  if (run) return;
+  try { audio = audio || new AudioContext(); audio.resume(); } catch (e) {}
+  command('Lancement de la course…', async () => {
+    sportOff = false;
+    const r = await sendSport(true);
+    if (r && r[0] < 0x20) { tell('La montre a refusé ce lancement. Utilise « Démarrer la séance ».'); return; }
+    if (run) return; // une séance a démarré entre-temps
+    start(); run.watch = r ? 1 : 2; save();
+    say(r ? 'Course lancée sur la montre.' : "La montre n'a pas répondu : regarde si son mode course s'est ouvert. L'appli chronomètre dans tous les cas.");
+  });
+};
 // La montre ne dit pas l'unité de la durée : le rythme des pas la trahit (2 à 4 pas par seconde, 60 à 250 par minute).
 function lasted(ms, steps) {
   if (!ms) return '';
@@ -1055,7 +1072,8 @@ function stop() {
   if (gymOn()) gymEnd();
   const wasGym = run.gym;
   run.end = Date.now(); gpsStop(); over = 0;
-  if (!run.data.length && !(run.dist > 0)) { runs.splice(runs.indexOf(run), 1); if (!wasGym) say("Séance non enregistrée : aucun pouls ni distance reçus. Lance la mesure du pouls sur la montre."); }
+  if (run.watch) { sportOff = true; sportDue = true; }
+  if (!run.data.length && !(run.dist > 0) && !run.watch) { runs.splice(runs.indexOf(run), 1); if (!wasGym) say("Séance non enregistrée : aucun pouls ni distance reçus. Lance la mesure du pouls sur la montre."); }
   run = null; save(); if (lock) { lock.release(); lock = null; }
   setPhase(phase); list(); draw();
   if (wasGym) $('gym').scrollIntoView(); else if (runs.length && Date.now() - runs[0].end < 2000) tab('runs');
@@ -1286,6 +1304,7 @@ function tick() {
     if (ringing) command('', async () => { await ask([0xf3, 1, 0xa1, 0xa1], [0xf3], 600); ringing = false; });
     else if (buzzing) { const ms = buzzing; buzzing = 0; command('', () => buzz(ms)); }
     else if (batc && now - batAt > 300000) readBattery();
+    else if (sportOff && !run) command('', async () => { sportOff = false; await sendSport(false); });
     else if (sportDue && !run) readSport();
     else if (wake.trial && !run && now > (wake.trialEnd || 0) && now - trialSent > 60000) { trialSent = now; sendWake(false); } // essai fini : le vrai réveil est remis
   }
@@ -1390,7 +1409,7 @@ function list() {
   if (!done.length) { const li = document.createElement('li'); li.textContent = "Aucune séance pour l'instant."; ul.append(li); return; }
   for (const r of done) {
     const s = stats(r.data), li = document.createElement('li'), p = document.createElement('p'), sm = document.createElement('small'), act = document.createElement('div');
-    p.textContent = new Date(r.start).toLocaleString('fr-FR', { dateStyle: 'medium', timeStyle: 'short' }) + (r.gym ? ', renfo ' + r.gym.toLowerCase() : '') + ' ';
+    p.textContent = new Date(r.start).toLocaleString('fr-FR', { dateStyle: 'medium', timeStyle: 'short' }) + (r.gym ? ', renfo ' + r.gym.toLowerCase() : r.watch ? ', course avec la montre' + (r.watch === 2 ? ' (sans réponse de sa part)' : '') : '') + ' ';
     sm.textContent = dur(elapsed(r)) + (r.dist ? ', ' + (r.dist / 1000).toFixed(2).replace('.', ',') + ' km en ' + pace(r.dist, elapsed(r)) + ' min/km' : '') + (r.laps && r.laps.length ? ', ' + (r.laps.length + 1) + ' tours' : '') + (s ? ', moyenne ' + s.avg + ', de ' + s.lo + ' à ' + s.hi : ', aucune valeur');
     p.append(document.createElement('br'), sm);
     act.className = 'act';
