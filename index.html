@@ -111,6 +111,22 @@ form{margin:16px 0}
 .res{font-size:20px;font-weight:650;margin:8px 0}
 .fine{font-size:14px;color:var(--soft)}
 .more svg{display:block;width:100%;height:auto;max-height:420px;margin:8px 0}
+.map{position:relative;overflow:hidden;border-radius:12px;background:#e9e5e2;margin:8px 0;max-width:100%}
+.map img{position:absolute;max-width:none}
+.more .map svg{position:absolute;left:0;top:0;margin:0;max-height:none}
+.map a{position:absolute;right:0;bottom:0;background:rgba(255,255,255,.88);color:var(--ink);font-size:12px;padding:3px 6px}
+.tiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:10px 0 4px}
+.tiles b{display:block;font-size:24px;line-height:1.2;font-variant-numeric:tabular-nums}
+.tiles span,.tiles small{display:block;font-size:14px;color:var(--soft)}
+.tiles small{color:var(--ink)}
+#cmpBy{margin:14px 0 6px}
+#cmpBy{flex-wrap:nowrap}
+#cmpBy button{min-height:44px;padding:8px 9px;font-size:15px;white-space:nowrap}
+#list .more .fine{font-weight:400;margin:6px 0 12px}
+#cmpBy button[aria-pressed=true]{background:var(--track);color:#fff}
+#cmpPlot{display:block;width:100%;height:180px}
+#cmpPlot text{font-size:13px;fill:var(--soft)}
+#cmpPlot rect{cursor:pointer}
 .scale{display:flex;align-items:center;gap:8px;font-size:14px}
 .scale i{flex:none;width:80px;height:10px;border-radius:5px;background:linear-gradient(90deg,rgb(236,160,120),rgb(90,16,20))}
 table{width:100%;border-collapse:collapse;margin:8px 0 12px;font-variant-numeric:tabular-nums}
@@ -170,7 +186,7 @@ textarea{width:100%;font:inherit;font-size:13px;margin-top:12px}
 </head>
 <body>
 <header class="bar"><div>
-  <div><strong>Pouls jogging</strong><span class="ver">Version 4.8</span></div>
+  <div><strong>Pouls jogging</strong><span class="ver">Version 4.9</span></div>
   <span id="bat"></span>
   <button id="link"><span id="state" role="status">Connecter</span></button>
 </div></header>
@@ -219,6 +235,18 @@ textarea{width:100%;font:inherit;font-size:13px;margin-top:12px}
 
   <section id="t-runs" hidden>
     <h1>Mes séances</h1>
+    <div class="card" id="cmp" hidden>
+      <h2>Comparer mes courses</h2>
+      <p class="fine" id="cmpWhen"></p>
+      <div class="tiles" id="cmpTiles"></div>
+      <div id="cmpMore">
+        <div class="marks" id="cmpBy" role="group" aria-label="Mesure à comparer"></div>
+        <svg id="cmpPlot" role="img"></svg>
+        <p class="fine" id="cmpNote" role="status"></p>
+      </div>
+      <table><thead><tr><th>Date</th><th>Km</th><th>Allure</th><th>Pouls</th></tr></thead><tbody id="cmpRows"></tbody></table>
+      <button id="cmpAll" hidden></button>
+    </div>
     <ul id="list"></ul>
     <div class="card" hidden>
       <h2>Mode course de la montre</h2>
@@ -360,8 +388,33 @@ const $ = id => document.getElementById(id);
 const KEY = 'pouls-jogging-v1';
 const GAP = 10000; // au-delà de 10 s sans valeur, la courbe est coupée
 let device = null, phase = 'off', last = null, run = null, log = [], lock = null, wanted = false, tx = null, waiting = null;
+// Séances finies rangées en écarts d'un point au suivant : même contenu, bien moins de place.
+const DS = [1, 1, 1], PS = [1, 1e6, 1e6, 1, 1];
+function squeeze(rows, sc) {
+  const prev = [], text = rows.map(r => r.map((v, j) => { const n = Math.round(v * (sc[j] || 1)), d = n - (prev[j] || 0); prev[j] = n; return d.toString(36); }).join(' ')).join('|');
+  return JSON.stringify(expand(text, sc)) === JSON.stringify(rows) ? text : null; // au moindre écart, on garde l'original
+}
+function expand(text, sc) {
+  const prev = [];
+  return text === '' ? [] : text.split('|').map(r => r.split(' ').map((v, j) => { prev[j] = (prev[j] || 0) + parseInt(v, 36); return prev[j] / (sc[j] || 1); }));
+}
+const packed = new WeakMap();
+function packRun(r) {
+  if (!r.end || r === run) return r;
+  let c = packed.get(r); const n = r.data.length, m = (r.path || []).length;
+  if (!c || c.n !== n || c.m !== m) packed.set(r, c = { n, m, d: squeeze(r.data, DS), p: r.path ? squeeze(r.path, PS) : null });
+  const o = { ...r };
+  if (c.d !== null) { delete o.data; o.dz = c.d; }
+  if (c.p !== null) { delete o.path; o.pz = c.p; }
+  return o;
+}
+function openRun(r) {
+  if (r.dz !== undefined) { r.data = expand(r.dz, DS); delete r.dz; }
+  if (r.pz !== undefined) { r.path = expand(r.pz, PS); delete r.pz; }
+  return r;
+}
 let runs = [];
-try { runs = JSON.parse(localStorage.getItem(KEY)) || []; } catch (e) {}
+try { runs = (JSON.parse(localStorage.getItem(KEY)) || []).map(openRun); } catch (e) {}
 // Page rechargée en pleine course : la séance reprend si sa dernière valeur a moins de 10 minutes.
 for (const r of runs) if (!r.end) {
   const t = Math.max(r.start, ...[r.data, r.path || []].map(l => l.length ? l[l.length - 1][0] : 0));
@@ -387,6 +440,7 @@ function tab(name) {
   for (const b of document.querySelectorAll('nav button')) if (b.dataset.tab === name) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
   if (name === 'wake') { looks.forEach(f => f()); showWake(); }
   if (name === 'runs' && Date.now() - sportAt > 30000) sportDue = true; // le mode course de la montre est relu à l'ouverture
+  if (name === 'runs') showCmp();
   scrollTo(0, 0); draw();
 }
 document.addEventListener('click', e => {
@@ -398,7 +452,7 @@ document.addEventListener('click', e => {
 const elapsed = (r, now) => (r.end || r.paused || now) - r.start - (r.off || 0);
 function save() {
   keepGym();
-  try { localStorage.setItem(KEY, JSON.stringify(runs)); }
+  try { localStorage.setItem(KEY, JSON.stringify(runs.map(packRun))); }
   catch (e) { say("Enregistrement impossible : l'espace du navigateur est plein ou bloqué."); }
 }
 function say(t) { $('msg').textContent = t; }
@@ -1063,7 +1117,7 @@ function onPlace(p) {
 }
 // Parcours : [heure, latitude, longitude, distance, 1 si le tracé reprend après une coupure].
 function mark(q, cut) {
-  if (conf.track) (run.path = run.path || []).push([q.at, +q.lat.toFixed(6), +q.lon.toFixed(6), Math.round(run.dist), cut]);
+  if (conf.track) (run.path = run.path || []).push([Math.round(q.at), +q.lat.toFixed(6), +q.lon.toFixed(6), Math.round(run.dist), cut]);
   if (Date.now() - saved > 15000) { saved = Date.now(); save(); }
 }
 // Passage de chaque kilomètre : [heure, durée sans les pauses].
@@ -1131,6 +1185,8 @@ function stop() {
   if (!run.gym) stepEnd = run;
   if (!run.data.length && !(run.dist > 0) && !run.watch && !(run.steps > 0)) { runs.splice(runs.indexOf(run), 1); if (!wasGym) say("Course non enregistrée : aucun pouls, pas ni distance reçus. Lance la mesure du pouls sur la montre."); }
   if (!runs.includes(run)) stepEnd = null;
+  else if (!run.gym && run.dist > 0) opened.add(run); // le détail s'ouvre tout seul à la fin
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); // demande au navigateur de ne pas effacer l'historique
   run = null; save(); if (lock) { lock.release(); lock = null; }
   setPhase(phase); list(); draw();
   if (wasGym) $('gym').scrollIntoView(); else if (runs.length && Date.now() - runs[0].end < 2000) tab('runs');
@@ -1484,13 +1540,39 @@ function pathPulse(r) {
     return b > a ? Math.round(sum / (b - a)) : null;
   });
 }
+const inkOf = (lo, hi) => v => { if (v === null) return '#9a8a85'; const f = hi > lo ? (v - lo) / (hi - lo) : .5; return 'rgb(' + [[236, 90], [160, 16], [120, 20]].map(c => Math.round(c[0] + f * (c[1] - c[0]))).join() + ')'; };
+// Fond de carte OpenStreetMap : seules les images du quartier sont demandées, le tracé est dessiné ici.
+function mapView(r, W) {
+  const P = r.path, hr = pathPulse(r), known = hr.filter(v => v !== null), lo = Math.min(...known), hi = Math.max(...known), ink = inkOf(lo, hi), H = 380;
+  const X = P.map(p => p[2] / 360 + .5), Y = P.map(p => .5 - Math.log(Math.tan(Math.PI / 4 + p[1] * Math.PI / 360)) / (2 * Math.PI));
+  const x0 = Math.min(...X), x1 = Math.max(...X), y0 = Math.min(...Y), y1 = Math.max(...Y);
+  const world = Math.min((W - 48) / (x1 - x0 || 1e-9), (H - 72) / (y1 - y0 || 1e-9), 256 * 2 ** 17), z = Math.max(1, Math.min(19, Math.ceil(Math.log2(world / 256) + .2))), size = world / 2 ** z;
+  const left = (x0 + x1) / 2 * world - W / 2, top = (y0 + y1) / 2 * world - H / 2, max = 2 ** z;
+  const box = document.createElement('div'), map = document.createElement('div'), info = document.createElement('p'); let bad = 0;
+  map.className = 'map'; map.style.cssText = 'width:' + W + 'px;height:' + H + 'px'; info.className = 'fine';
+  for (let y = Math.max(0, Math.floor(top / size)); y <= Math.min(max - 1, Math.floor((top + H) / size)); y++) for (let x = Math.floor(left / size); x <= Math.floor((left + W) / size); x++) {
+    const im = document.createElement('img'); im.alt = ''; im.referrerPolicy = 'strict-origin-when-cross-origin';
+    im.style.cssText = 'left:' + (x * size - left).toFixed(2) + 'px;top:' + (y * size - top).toFixed(2) + 'px;width:' + (size + .6).toFixed(2) + 'px;height:' + (size + .6).toFixed(2) + 'px';
+    im.onerror = () => { im.remove(); if (!bad++) info.textContent = 'Fond de carte incomplet : vérifie la connexion internet, puis réessaie.'; };
+    im.src = 'https://tile.openstreetmap.org/' + z + '/' + ((x % max + max) % max) + '/' + y + '.png'; map.append(im);
+  }
+  const px = i => (X[i] * world - left).toFixed(1), py = i => (Y[i] * world - top).toFixed(1), seg = i => 'M' + px(i - 1) + ' ' + py(i - 1) + 'L' + px(i) + ' ' + py(i), n = P.length - 1;
+  let under = '', over = '';
+  for (let i = 1; i <= n; i++) if (P[i][4]) over += '<path d="' + seg(i) + '" stroke="#241310" stroke-width="2" stroke-dasharray="3 6"/>';
+    else { under += seg(i); over += '<path d="' + seg(i) + '" stroke="' + ink(hr[i]) + '" stroke-width="5" stroke-linecap="round"/>'; }
+  map.insertAdjacentHTML('beforeend', '<svg style="width:' + W + 'px;height:' + H + 'px" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Parcours sur la carte, nord en haut"><path d="' + under + '" fill="none" stroke="#fff" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>' + over
+    + '<circle cx="' + px(n) + '" cy="' + py(n) + '" r="7" fill="#241310" stroke="#fff" stroke-width="2"/><circle cx="' + px(0) + '" cy="' + py(0) + '" r="10" fill="none" stroke="#fff" stroke-width="7"/><circle cx="' + px(0) + '" cy="' + py(0) + '" r="10" fill="none" stroke="#241310" stroke-width="3.5"/></svg><a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© les contributeurs d’OpenStreetMap</a>');
+  box.append(map); if (known.length) box.insertAdjacentHTML('beforeend', '<div class="scale">Pouls ' + lo + '<i></i>' + hi + '</div>');
+  box.insertAdjacentHTML('beforeend', '<p class="fine">Cercle vide : départ. Point plein : arrivée. Pointillés : pause ou GPS perdu.</p>'); box.append(info);
+  return box;
+}
 function trace(r) {
   const P = r.path, hr = pathPulse(r), known = hr.filter(v => v !== null), lo = Math.min(...known), hi = Math.max(...known);
   const k = Math.cos(P[0][1] * Math.PI / 180) * 111195, X = P.map(p => (p[2] - P[0][2]) * k), Y = P.map(p => (P[0][1] - p[1]) * 111195);
   const x0 = Math.min(...X), y0 = Math.min(...Y), w = Math.max(...X) - x0, h = Math.max(...Y) - y0;
   const W = 600, H = Math.round(Math.max(200, Math.min(700, W * h / (w || 1)))), z = Math.min((W - 40) / (w || 1), (H - 80) / (h || 1), 4);
   const px = i => (20 + (W - 40 - w * z) / 2 + (X[i] - x0) * z).toFixed(1), py = i => (20 + (H - 80 - h * z) / 2 + (Y[i] - y0) * z).toFixed(1);
-  const ink = v => { if (v === null) return '#9a8a85'; const f = hi > lo ? (v - lo) / (hi - lo) : .5; return 'rgb(' + [[236, 90], [160, 16], [120, 20]].map(c => Math.round(c[0] + f * (c[1] - c[0]))).join() + ')'; };
+  const ink = inkOf(lo, hi);
   let out = '';
   for (let i = 1; i < P.length; i++) out += P[i][4] ? '<path d="M' + px(i - 1) + ' ' + py(i - 1) + 'L' + px(i) + ' ' + py(i) + '" stroke="#9a8a85" stroke-width="2" stroke-dasharray="3 6"/>'
     : '<path d="M' + px(i - 1) + ' ' + py(i - 1) + 'L' + px(i) + ' ' + py(i) + '" stroke="' + ink(hr[i]) + '" stroke-width="6" stroke-linecap="round"/>';
@@ -1512,11 +1594,64 @@ const hasPath = r => !!r.path && r.path.some(p => !p[4]);
 function details(r) {
   const box = document.createElement('div'); box.className = 'more';
   const rows = splits(r);
-  box.innerHTML = (hasPath(r) ? trace(r) : '<p class="fine">Pas de tracé pour cette séance.</p>')
+  box.innerHTML = (hasPath(r) ? '<div class="trk">' + trace(r) + '</div>' : '<p class="fine">Pas de tracé pour cette séance.</p>')
     + (rows.length ? '<table><thead><tr><th>Km</th><th>Temps</th><th>Allure</th><th>Pouls</th></tr></thead><tbody>' + rows.map(c => '<tr>' + c.map(x => '<td>' + x + '</td>').join('') + '</tr>').join('') + '</tbody></table>' : '');
+  if (hasPath(r)) {
+    const go = document.createElement('button'), trk = box.querySelector('.trk'); go.className = 'go'; go.style.marginBottom = '10px';
+    const show = () => {
+      if (mapped.has(r)) trk.replaceChildren(mapView(r, Math.max(240, Math.floor(trk.clientWidth || $('list').clientWidth - 32)))); else trk.innerHTML = trace(r);
+      go.textContent = mapped.has(r) ? 'Masquer la carte' : 'Voir sur la carte';
+    };
+    go.onclick = () => { if (mapped.has(r)) mapped.delete(r); else mapped.add(r); show(); };
+    trk.after(go); show();
+  }
   if (hasPath(r)) { const b = document.createElement('button'); b.textContent = 'Exporter en GPX'; b.onclick = () => download(r, gpx(r), 'application/gpx+xml', 'gpx'); box.append(b); }
   return box;
 }
+// ---- Comparaison des courses ----
+const opened = new WeakSet(), mapped = new WeakSet(); // détails et cartes ouverts
+const km = m => (m / 1000).toFixed(2).replace('.', ','), mmss = s => Math.floor(s / 60) + ':' + pad(Math.round(s) % 60);
+const day = (t, y) => new Date(t).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', ...(y ? { year: '2-digit' } : {}) });
+const sign = (v, f) => v === 0 ? 'identique' : (v > 0 ? '+' : '−') + f(Math.abs(v));
+const BY = {
+  dist: { name: 'Distance', unit: 'km', get: c => c.dist, show: km, steps: [100, 200, 500, 1000, 2000, 5000, 10000, 20000], diff: v => sign(v, x => km(x) + ' km') },
+  pace: { name: 'Allure', unit: 'min/km', get: c => c.pace, show: mmss, steps: [5, 10, 15, 30, 60, 120, 300, 600], up: true, diff: v => v === 0 ? 'identique' : mmss(Math.abs(v)) + (v < 0 ? ' plus rapide' : ' plus lent') },
+  hr: { name: 'Pouls moyen', unit: 'battements/min', get: c => c.hr, show: v => String(v), steps: [2, 5, 10, 20, 50], diff: v => sign(v, String) }
+};
+let cmpKey = 'dist', cmpFull = false;
+// Courses avec une distance, de la plus ancienne à la plus récente. En dessous de 100 m, ce n'est pas une course.
+const races = () => runs.filter(r => r !== run && r.end && !r.gym && !r.watch && r.dist >= 100).map(r => { const s = stats(r.data); return { at: r.start, dist: Math.round(r.dist / 10) * 10, pace: Math.round(elapsed(r) / r.dist), hr: s ? s.avg : null }; }).sort((a, b) => a.at - b.at);
+function showCmp() {
+  const L = races(), n = L.length; $('cmp').hidden = !n; if (!n) return;
+  const z = L[n - 1], y = L[n - 2];
+  $('cmpWhen').textContent = 'Dernière course, le ' + day(z.at) + (y ? ', par rapport à celle du ' + day(y.at) : '');
+  $('cmpTiles').innerHTML = Object.values(BY).map(b => { const v = b.get(z), w = y ? b.get(y) : null; return '<div><span>' + b.name + '</span><b>' + (v === null ? '--' : b.show(v)) + '</b><span>' + b.unit + '</span>' + (v !== null && w !== null ? '<small>' + b.diff(v - w) + '</small>' : '') + '</div>'; }).join('');
+  $('cmpRows').innerHTML = L.slice().reverse().slice(0, cmpFull ? n : 5).map(c => '<tr><td>' + day(c.at, 1) + '</td><td>' + km(c.dist) + '</td><td>' + mmss(c.pace) + '</td><td>' + (c.hr === null ? '--' : c.hr) + '</td></tr>').join('');
+  $('cmpAll').hidden = n <= 5; $('cmpAll').textContent = cmpFull ? 'Voir les 5 dernières' : 'Voir les ' + n + ' courses';
+  $('cmpMore').hidden = n < 2; if (n < 2) return;
+  $('cmpBy').replaceChildren(...Object.keys(BY).map(k => { const b = document.createElement('button'); b.textContent = BY[k].name; b.setAttribute('aria-pressed', String(k === cmpKey)); b.onclick = () => { cmpKey = k; showCmp(); $('cmpBy').querySelector('[aria-pressed=true]').focus(); }; return b; }));
+  plotCmp(L.slice(-12));
+}
+function plotCmp(all) {
+  const b = BY[cmpKey], L = all.filter(c => b.get(c) !== null), svg = $('cmpPlot'), W = svg.clientWidth || 311, H = 180, n = L.length, V = L.map(b.get);
+  const note = i => { $('cmpNote').textContent = 'Le ' + day(L[i].at, 1) + ' : ' + b.show(V[i]) + ' ' + b.unit + '.' + (b.up ? ' Plus haut = plus rapide.' : ''); };
+  svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H); svg.setAttribute('aria-label', b.name + ' des ' + n + ' dernières courses'); svg.textContent = '';
+  if (!n) { $('cmpNote').textContent = 'Aucun pouls enregistré pendant ces courses.'; return; }
+  const min = Math.min(...V), max = Math.max(...V), step = b.steps.find(s => Math.ceil(max / s) - Math.floor(min / s) <= 4) || b.steps[b.steps.length - 1];
+  const lo = Math.floor(min / step) * step, hi = Math.max(lo + step, Math.ceil(max / step) * step), x = i => n < 2 ? (W + 48) / 2 : 60 + i / (n - 1) * (W - 76);
+  const y = v => { const f = (v - lo) / (hi - lo); return 12 + (b.up ? f : 1 - f) * (H - 48); };
+  let out = '';
+  for (let v = lo; v <= hi; v += step) out += '<path d="M48 ' + y(v) + 'H' + W + '" stroke="#e6dcd9"/><text x="40" y="' + (y(v) + 4) + '" text-anchor="end">' + b.show(v) + '</text>';
+  out += '<path d="' + V.map((v, i) => (i ? 'L' : 'M') + x(i).toFixed(1) + ' ' + y(v).toFixed(1)).join('') + '" fill="none" stroke="#a8361f" stroke-width="2" stroke-linejoin="round"/>';
+  out += V.map((v, i) => '<circle cx="' + x(i).toFixed(1) + '" cy="' + y(v).toFixed(1) + '" r="5" fill="#a8361f" stroke="#fff" stroke-width="2"/>').join('');
+  out += '<text x="48" y="' + (H - 6) + '">' + day(L[0].at) + '</text>' + (n > 1 ? '<text x="' + W + '" y="' + (H - 6) + '" text-anchor="end">' + day(L[n - 1].at) + '</text>' : '');
+  const w = n < 2 ? W : (W - 76) / (n - 1);
+  out += V.map((v, i) => '<rect data-i="' + i + '" x="' + (x(i) - w / 2).toFixed(1) + '" y="0" width="' + w.toFixed(1) + '" height="' + H + '" fill="transparent"/>').join('');
+  svg.innerHTML = out;
+  const pick = e => { const i = e.target.dataset && e.target.dataset.i; if (i === undefined) return; note(+i); svg.querySelectorAll('circle').forEach((c, k) => c.setAttribute('r', k === +i ? 8 : 5)); };
+  svg.onclick = pick; svg.onpointermove = pick; note(n - 1);
+}
+$('cmpAll').onclick = () => { cmpFull = !cmpFull; showCmp(); };
 function exportRun(r) { download(r, csv(r), 'text/csv', 'csv'); }
 function download(r, text, type, ext) {
   const t = new Date(r.start), a = document.createElement('a');
@@ -1525,8 +1660,9 @@ function download(r, text, type, ext) {
   a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
 function list() {
+  showCmp();
   const ul = $('list'); ul.textContent = '';
-  const done = runs.filter(r => r !== run);
+  const done = runs.filter(r => r !== run), late = [];
   if (!done.length) { const li = document.createElement('li'); li.textContent = "Aucune séance pour l'instant."; ul.append(li); return; }
   for (const r of done) {
     const s = stats(r.data), li = document.createElement('li'), p = document.createElement('p'), sm = document.createElement('small'), act = document.createElement('div');
@@ -1539,11 +1675,13 @@ function list() {
     del.onclick = () => { if (del.dataset.sure) { runs.splice(runs.indexOf(r), 1); save(); list(); } else { del.dataset.sure = 1; del.textContent = 'Confirmer'; setTimeout(() => { delete del.dataset.sure; del.textContent = 'Supprimer'; }, 4000); } };
     if (r.dist > 0) {
       const more = document.createElement('button'); let box = null; more.textContent = 'Détails'; more.setAttribute('aria-expanded', 'false');
-      more.onclick = () => { if (box) { box.remove(); box = null; } else li.append(box = details(r)); more.textContent = box ? 'Fermer' : 'Détails'; more.setAttribute('aria-expanded', String(!!box)); };
+      if (opened.has(r)) late.push(() => more.onclick());
+      more.onclick = () => { if (box) { box.remove(); box = null; opened.delete(r); } else { opened.add(r); li.append(box = details(r)); } more.textContent = box ? 'Fermer' : 'Détails'; more.setAttribute('aria-expanded', String(!!box)); };
       act.append(more);
     }
     act.append(ex, del); li.append(p, act); ul.append(li);
   }
+  late.forEach(f => f());
 }
 for (const n of ['Pouls', 'Tension', 'Oxygène', 'Mode sport', 'Pas', 'Sommeil', 'Autre']) {
   const b = document.createElement('button'); b.textContent = n; b.onclick = () => write(Date.now(), '--- ' + n + ' ---'); $('marks').append(b);
