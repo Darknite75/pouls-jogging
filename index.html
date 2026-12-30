@@ -170,7 +170,7 @@ textarea{width:100%;font:inherit;font-size:13px;margin-top:12px}
 </head>
 <body>
 <header class="bar"><div>
-  <div><strong>Pouls jogging</strong><span class="ver">Version 4.7</span></div>
+  <div><strong>Pouls jogging</strong><span class="ver">Version 4.8</span></div>
   <span id="bat"></span>
   <button id="link"><span id="state" role="status">Connecter</span></button>
 </div></header>
@@ -321,10 +321,15 @@ textarea{width:100%;font:inherit;font-size:13px;margin-top:12px}
         <label class="check"><input id="lift" type="checkbox"> Allumer l'écran quand je lève le poignet</label>
         <div><label for="lit">L'écran reste allumé (secondes)</label><input id="lit" type="number" inputmode="numeric" min="3" max="30"></div>
       </div>
+      <button id="litGo" class="go">Enregistrer sur la montre</button>
+      <p id="litMsg" role="status" style="margin:10px 0 0"></p>
+    </div>
+    <div class="card">
+      <h2>Format de l'heure</h2>
       <button id="french" class="go">Mettre l'heure en 24 h</button>
       <p id="frenchMsg" role="status" style="margin:10px 0"></p>
       <button id="other24" hidden>Toujours en AM/PM : essayer l'autre code</button>
-      <p class="fine">Les jours restent en anglais : ce modèle ne connaît que l'anglais et le chinois. Elle reçoit ces réglages ensemble, avec les kilomètres et les vibrations activées. L'alerte d'éloignement du téléphone est coupée.</p>
+      <p class="fine">Les jours restent en anglais : ce modèle ne connaît que l'anglais et le chinois. Elle reçoit l'écran et le format de l'heure ensemble, avec les kilomètres et les vibrations activées. L'alerte d'éloignement du téléphone est coupée.</p>
     </div>
     <details class="card"><summary>Les boutons de la montre</summary>
       <p>Sur la montre, ouvre le menu musique par un appui long.</p>
@@ -538,7 +543,7 @@ function showCtl() {
   $('bp').disabled = sending || off || !!(run && active !== BP);
   $('sleep').disabled = sending || !!run || phase !== 'on' || !tx;
   $('alarm').disabled = $('alarmTry').disabled = $('sleep').disabled;
-  for (const id of ['steps', 'clock', 'text', 'sport', 'buzz', 'french', 'other24']) $(id).disabled = sending || off;
+  for (const id of ['steps', 'clock', 'text', 'sport', 'buzz', 'french', 'other24', 'litGo']) $(id).disabled = sending || off;
   $('sportGo').disabled = sending || off || !!run;
 }
 // Suit ce que la montre annonce, que la mesure soit lancée du téléphone ou du poignet.
@@ -683,15 +688,24 @@ function showSport() {
 // L'ancienne appli envoie 1 pour le 24 h ; l'autre code (0) reste à essayer. L'heure (C2) n'est renvoyée que si la montre est décalée.
 // Langue : 0 (anglais). L'ancienne appli n'envoie jamais le français à cette famille de montres (ZHJ).
 const H24 = 'pouls-jogging-24h';
-const set24 = code => command('', async () => {
-  const out = m => { $('frenchMsg').textContent = m; };
+// Réglages d'écran déjà envoyés : sert à prévenir tant qu'un changement n'est pas sur la montre.
+const SCREEN = 'pouls-jogging-ecran', litOf = () => Math.max(3, Math.min(30, Math.round(+conf.lit) || 8));
+const screenNow = () => (conf.lift ? 1 : 0) + ',' + litOf();
+let screenSent = localStorage.getItem(SCREEN);
+const screenKeep = v => { screenSent = v; try { localStorage.setItem(SCREEN, v); } catch (e) {} };
+const screenNote = () => { $('litMsg').textContent = screenSent === screenNow() ? '' : 'Changement pas encore enregistré sur la montre.'; };
+const set24 = (code, screen) => command('', async () => {
+  const out = m => { $(screen ? 'litMsg' : 'frenchMsg').textContent = m; };
   out('Envoi…');
   try {
-    const lit = Math.max(3, Math.min(30, Math.round(+conf.lit) || 8));
+    const lit = litOf(), want = screenNow();
     const v = [code, 0, lit, 0, 1, 2, conf.lift ? 1 : 0, 0, 0, 0, 0, 0, 0, 0, 0];
     const r = await ask([0x9b, 15, ...v, v.reduce((a, x) => a ^ x, 0)], [0x2b, 0x3b, 0x0b, 0x1b]);
     if (!r) { out("La montre n'a pas répondu. Recommence."); return; }
     if (r[0] < 0x20) { out('La montre a refusé le réglage.'); return; }
+    screenKeep(want); if (screenNow() === want) $('lit').value = lit;
+    if (screen) { screenNote(); if (screenNow() === want) out('Réglage reçu par la montre : ' + (want[0] === '1' ? "l'écran s'allume quand tu lèves le poignet" : "l'écran ne s'allume plus au lever du poignet") + ', ' + lit + ' secondes.'); return; }
+    screenNote();
     try { localStorage.setItem(H24, String(code)); } catch (e) {}
     const c = await readClock(), late = c && Math.abs(c - Date.now()) > 120000;
     if (late) await ask(clockBytes(new Date()), [0x22, 0x02]);
@@ -701,6 +715,7 @@ const set24 = code => command('', async () => {
 });
 const code24 = () => localStorage.getItem(H24) === '0' ? 0 : 1;
 $('french').onclick = () => set24(code24());
+$('litGo').onclick = () => set24(code24(), true);
 $('other24').onclick = () => set24(1 - code24());
 // ---- Sommeil : C4 demande 1 à 3 heures d'historique, réponse 24 en tranches de 10 minutes ----
 const NKEY = 'pouls-jogging-nuits', SLOT = 600000;
@@ -1536,9 +1551,11 @@ for (const n of ['Pouls', 'Tension', 'Oxygène', 'Mode sport', 'Pas', 'Sommeil',
 $('seen').onsubmit = e => { e.preventDefault(); const v = $('note').value.trim(); if (v) write(Date.now(), '=== affiché : ' + v); $('note').value = ''; };
 $('explore').ontoggle = showLog;
 $('age-in').value = conf.age; $('limit').value = conf.limit; $('gps').checked = conf.gps; $('sound').checked = conf.sound; $('wrist').checked = conf.wrist; $('batt').value = conf.batt; $('track').checked = conf.track; $('bed').value = conf.bed; $('lift').checked = conf.lift; $('lit').value = conf.lit; $('voice').checked = conf.voice; $('every').value = conf.every;
+if (screenSent === null) screenKeep(screenNow()); screenNote();
 for (const id of ['age-in', 'limit', 'gps', 'sound', 'wrist', 'batt', 'track', 'bed', 'lift', 'lit', 'voice', 'every']) $(id).oninput = () => {
   conf = { age: $('age-in').value, limit: $('limit').value, gps: $('gps').checked, sound: $('sound').checked, wrist: $('wrist').checked, batt: $('batt').value, track: $('track').checked, bed: $('bed').value, lift: $('lift').checked, lit: $('lit').value, voice: $('voice').checked, every: +$('every').value };
   if (!conf.voice) hush();
+  if (id === 'lift' || id === 'lit') screenNote();
   try { localStorage.setItem(SKEY, JSON.stringify(conf)); } catch (e) {}
   if (!conf.gps) gpsStop(); else if (run) gpsStart();
   if (id === 'bed') showNights();
