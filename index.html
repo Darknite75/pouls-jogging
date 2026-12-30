@@ -166,7 +166,7 @@ textarea{width:100%;font:inherit;font-size:13px;margin-top:12px}
 </head>
 <body>
 <header class="bar"><div>
-  <div><strong>Pouls jogging</strong><span class="ver">Version 4.1</span></div>
+  <div><strong>Pouls jogging</strong><span class="ver">Version 4.2</span></div>
   <span id="bat"></span>
   <button id="link"><span id="state" role="status">Connecter</span></button>
 </div></header>
@@ -235,6 +235,12 @@ textarea{width:100%;font:inherit;font-size:13px;margin-top:12px}
       <input id="bed" type="time">
       <p class="fine" style="margin-top:10px">La montre prend une soirée calme sur le canapé pour du sommeil. L'appli cherche donc ton endormissement à partir de 30 minutes avant cette heure.</p>
     </div>
+    <details class="card"><summary>Récupérer une nuit depuis des messages copiés</summary>
+      <label for="oldLog">Colle ici les messages de l'appli (« Copier les messages » dans Réglages)</label>
+      <textarea id="oldLog" rows="4" style="width:100%"></textarea>
+      <p id="oldMsg" role="status"></p>
+      <button id="oldGo">Récupérer</button>
+    </details>
     <p class="fine">Le sommeil est déduit de tes mouvements, par tranches de 10 minutes. Ce ne sont pas les phases de sommeil mesurées par un médecin.</p>
   </section>
 
@@ -299,7 +305,7 @@ textarea{width:100%;font:inherit;font-size:13px;margin-top:12px}
       <button id="french" class="go">Mettre l'heure en 24 h</button>
       <p id="frenchMsg" role="status" style="margin:10px 0"></p>
       <button id="other24" hidden>Toujours en AM/PM : essayer l'autre code</button>
-      <p class="fine">Les jours restent en anglais : ce modèle ne connaît que l'anglais et le chinois. La montre est aussi remise à l'heure du téléphone. Elle reçoit ces réglages ensemble, avec les kilomètres et les vibrations activées. L'alerte d'éloignement du téléphone est coupée.</p>
+      <p class="fine">Les jours restent en anglais : ce modèle ne connaît que l'anglais et le chinois. Elle reçoit ces réglages ensemble, avec les kilomètres et les vibrations activées. L'alerte d'éloignement du téléphone est coupée.</p>
     </div>
     <details class="card"><summary>Les boutons de la montre</summary>
       <p>Sur la montre, ouvre le menu musique par un appui long.</p>
@@ -638,7 +644,7 @@ function showSport() {
   }
 }
 // 9B règle d'un coup : 24 h, unités, durée d'écran, vibrations, poignet levé, langue. Réponse 2B : reçu.
-// L'ancienne appli envoie 1 pour le 24 h ; l'autre code (0) reste à essayer. C2 remet ensuite la montre à l'heure, pour rafraîchir l'affichage.
+// L'ancienne appli envoie 1 pour le 24 h ; l'autre code (0) reste à essayer. L'heure (C2) n'est renvoyée que si la montre est décalée.
 // Langue : 0 (anglais). L'ancienne appli n'envoie jamais le français à cette famille de montres (ZHJ).
 const H24 = 'pouls-jogging-24h';
 const set24 = code => command('', async () => {
@@ -651,9 +657,10 @@ const set24 = code => command('', async () => {
     if (!r) { out("La montre n'a pas répondu. Recommence."); return; }
     if (r[0] < 0x20) { out('La montre a refusé le réglage.'); return; }
     try { localStorage.setItem(H24, String(code)); } catch (e) {}
-    const c = await ask(clockBytes(new Date()), [0x22, 0x02]);
+    const c = await readClock(), late = c && Math.abs(c - Date.now()) > 120000;
+    if (late) await ask(clockBytes(new Date()), [0x22, 0x02]);
     $('other24').hidden = false;
-    out('Réglage reçu par la montre (code ' + code + ')' + (c && c[0] === 0x22 ? ", heure mise à jour. Éteins puis rallume son écran et regarde l'heure." : ", mais l'heure n'a pas été confirmée. Recommence."));
+    out('Réglage reçu par la montre (code ' + code + ')' + (late ? ', heure corrigée' : '') + ". Éteins puis rallume son écran et regarde l'heure.");
   } catch (e) { out('Envoi interrompu : ' + e.message); }
 });
 const code24 = () => localStorage.getItem(H24) === '0' ? 0 : 1;
@@ -668,6 +675,23 @@ const hm = t => new Date(t).toLocaleTimeString('fr-FR', { timeStyle: 'short' });
 const hours = n => Math.floor(n / 6) + ' h ' + pad(n % 6 * 10); // n tranches de 10 min
 // Mêmes seuils de mouvement que l'appli d'origine : 0 très calme, 1 calme, 2 agité.
 const level = move => move > 30 ? 2 : move > 10 ? 1 : 0;
+// Réponse 24 complète : heure de départ et tranches [instant, type, mouvement]. null si elle est abîmée.
+function decodeHours(b) {
+  const n = b[1], list = [];
+  if (b.length < n + 3 || b.slice(2, n + 2).reduce((a, x) => a ^ x, 0) !== b[n + 2]) return null;
+  const start = new Date(2000 + b[2], b[3] - 1, b[4], b[5]).getTime();
+  for (let k = 0; k < Math.floor((n - 4) / 6); k++) { const p = 6 + 6 * k; list.push([start + k * SLOT, b[p] >> 6, ((b[p] & 63) << 8) + b[p + 1]]); }
+  return { start, list };
+}
+const asleepOnly = l => l.filter(s => s[1] === 1).map(s => [s[0], level(s[2])]);
+// Ajoute une lecture à la nuit déjà enregistrée. Ce qui était connu reste, même si la montre ne l'a plus.
+function keepNight(n) {
+  const same = x => new Date(x.day).toDateString() === new Date(n.day).toDateString(), old = nights.find(same);
+  const all = new Map([...(old && old.slots || []), ...n.slots]);
+  n = { ...old, ...n, slots: [...all].sort((a, b) => a[0] - b[0]) };
+  nights = nights.filter(x => !same(x)); nights.push(n); nights.sort((a, b) => b.day - a.day);
+  openNight = n.day; saveNights(); showNights();
+}
 async function readHours(from, count) {
   const v = [from.getDay() || 7, from.getHours(), count];
   for (let i = 0; i < 2; i++) { // un second essai si la réponse est abîmée
@@ -675,14 +699,8 @@ async function readHours(from, count) {
     const b = await ask([0xc4, 3, ...v, v[0] ^ v[1] ^ v[2]], [0x24, 0x04]);
     if (b && b[0] === 0x04) return [];
     if (!b) continue;
-    const n = b[1];
-    if (b.length < n + 3 || b.slice(2, n + 2).reduce((a, x) => a ^ x, 0) !== b[n + 2]) continue;
-    const start = new Date(2000 + b[2], b[3] - 1, b[4], b[5]).getTime(), out = [];
-    if (start !== from.getTime()) continue;
-    for (let k = 0; k < Math.floor((n - 4) / 6); k++) {
-      const p = 6 + 6 * k, at = start + k * SLOT;
-      if (at + SLOT <= Date.now()) out.push([at, b[p] >> 6, ((b[p] & 63) << 8) + b[p + 1]]);
-    }
+    const r = decodeHours(b); if (!r || r.start !== from.getTime()) continue;
+    const out = r.list.filter(s => s[0] + SLOT <= Date.now());
     return out;
   }
   return null;
@@ -691,27 +709,45 @@ async function readHours(from, count) {
 async function readNight(back) {
   const from = new Date(); from.setHours(18, 0, 0, 0); from.setDate(from.getDate() - 1 - back);
   const end = new Date(from); end.setDate(end.getDate() + 1); end.setHours(12);
-  const all = []; let missed = 0;
+  const all = [], gone = []; let missed = 0;
   for (const t = new Date(from); t < end && t.getTime() < Date.now(); t.setHours(t.getHours() + 3)) {
     $('sleepMsg').textContent = 'Lecture de la nuit, à partir de ' + t.getHours() + ' h…';
     const left = Math.max(1, Math.ceil((Date.now() - t) / 3600000));
     const r = await readHours(new Date(t), Math.min(3, left));
+    if (r && r.every(s => !s[1] && !s[2])) gone.push(t.getHours()); // aucune activité ni sommeil : la montre n'a rien pour ces heures
     if (r) all.push(...r); else if (++missed === 2 && !all.length) break; // la montre ne répond pas
   }
-  return { day: end.getTime(), missed, slots: all.filter(s => s[1] === 1).map(s => [s[0], level(s[2])]) };
+  return { gone, n: { day: end.getTime(), missed, slots: asleepOnly(all) } };
 }
 $('sleep').onclick = () => command('', async () => {
   const say2 = m => { $('sleepMsg').textContent = m; };
   history = true;
   try {
-    const n = await readNight(+$('night').value);
+    const { gone, n } = await readNight(+$('night').value);
     if (!n.slots.length) { say2(n.missed ? "La montre n'a pas répondu correctement. Réessaie sans mesure en cours." : 'Aucun sommeil enregistré pour cette nuit.'); return; }
-    nights = nights.filter(x => new Date(x.day).toDateString() !== new Date(n.day).toDateString()); nights.push(n); openNight = n.day;
-    nights.sort((a, b) => b.day - a.day); saveNights(); showNights();
-    say2(n.missed ? 'Nuit lue, mais une partie manque : tu peux relancer la lecture.' : 'Nuit lue et enregistrée dans ce navigateur.');
+    keepNight(n);
+    say2(n.missed ? 'Nuit lue, mais une partie manque : tu peux relancer la lecture.' : 'Nuit lue et enregistrée dans ce navigateur.' + (gone.length ? ' La montre ne donne rien à partir de ' + gone.map(h => h + ' h').join(', ') + " (par tranche de 3 heures). Ce qui était déjà enregistré est gardé." : ''));
   } catch (e) { say2('Lecture interrompue : ' + e.message); }
   finally { history = false; part = null; }
 });
+$('oldGo').onclick = () => {
+  const found = new Map(); let p = null;
+  for (const line of $('oldLog').value.split(/\n/)) {
+    const m = /fff1 ((?:[0-9a-f]{2}(?: |\s*$))+)/i.exec(line); if (!m) continue;
+    const b = m[1].trim().split(/ +/).map(x => parseInt(x, 16));
+    if (p) p.push(...b); else if (b[0] === 0x24) p = b; else continue;
+    if (p.length < p[1] + 3) continue;
+    const r = decodeHours(p); p = null; if (!r) continue;
+    for (const s of asleepOnly(r.list)) {
+      const d = new Date(s[0]), h = d.getHours(); if (h >= 12 && h < 18) continue;
+      if (h >= 18) d.setDate(d.getDate() + 1);
+      const day = d.setHours(12, 0, 0, 0); if (!found.has(day)) found.set(day, []); found.get(day).push(s);
+    }
+  }
+  if (!found.size) { $('oldMsg').textContent = 'Aucune lecture de sommeil dans ces messages.'; return; }
+  for (const [day, slots] of found) keepNight({ day, missed: 0, slots });
+  $('oldLog').value = ''; $('oldMsg').textContent = 'Nuit récupérée et ajoutée ci-dessus.';
+};
 const LEVELS = ['Très calme', 'Calme', 'Agité', 'Éveil'];
 // Une heure « 23:10 » replacée dans la nuit : avant midi, c'est le matin du lever.
 function clockIn(n, text) {
@@ -901,6 +937,7 @@ $('steps').onclick = () => command('Lecture des pas…', async () => {
 $('clock').onclick = () => command("Lecture de l'heure de la montre…", async () => {
     const before = await readClock();
     if (!before) { tell("La montre n'a pas donné son heure dans le format attendu. Rien n'a été modifié."); return; }
+    if (Math.abs(before - Date.now()) < 60000) { tell("La montre est déjà à l'heure : je n'ai rien changé."); return; }
     const r = await ask(clockBytes(new Date()), [0x22, 0x02]);
     if (r && r[0] === 0x02) { tell("La montre a refusé le réglage. Elle affichait : " + full(before) + '.'); return; }
     const after = await readClock();
